@@ -1,0 +1,36 @@
+# Weekly version updates, with minor and patch bumps grouped into one PR per
+# ecosystem. Majors arrive as separate PRs. Security updates are not grouped
+# and skip the cooldown.
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "08:00"
+      timezone: Australia/Perth
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 3
+    groups:
+      go-minor-and-patch:
+        update-types:
+          - minor
+          - patch
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "08:00"
+      timezone: Australia/Perth
+    open-pull-requests-limit: 2
+    cooldown:
+      default-days: 3
+    groups:
+      actions-minor-and-patch:
+        update-types:
+          - minor
+          - patch
