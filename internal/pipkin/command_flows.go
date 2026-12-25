@@ -280,7 +280,7 @@ func installPathFix(goos, launcher string, onPATH bool) string {
 
 func latestFirmwareAdvisoryTag(ctx context.Context) (string, error) {
 	source := publicFirmwareSource()
-	release, err := source.release(ctx, source.api+"/releases/latest")
+	release, err := source.release(ctx, "/releases/latest")
 	return release.Tag, err
 }
 

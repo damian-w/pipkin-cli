@@ -103,13 +103,15 @@ covers supported boards and troubleshooting.
 
 ## Privacy
 
-Your sign-ins stay on your computer. Pipkin sends them only to Anthropic or
-OpenAI, to read your usage. To show your tasks, Pipkin reads their status from
+Pipkin sends your Claude and Codex credentials only to their respective
+providers to read your usage. To show your tasks, Pipkin reads their status from
 the Claude and Codex apps on your computer. Any conversation text it passes
 through is discarded, never saved or sent. There's no telemetry or Pipkin
 account, and no Pipkin server ever sees your usage. Apart from that, it only
 contacts GitHub to download updates, firmware and the tool that installs
-firmware. The [data sources guide](docs/data-sources.md) has the details.
+firmware. If you're signed in with GitHub CLI (`gh`), `pipkin flash` uses it to
+look up the firmware release. The [data sources guide](docs/data-sources.md) has
+the details.
 
 ## For developers
 

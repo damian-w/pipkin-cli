@@ -68,17 +68,19 @@ func download(client *http.Client, request *http.Request, writer io.Writer, limi
 
 // cappedBuffer keeps at most limit bytes of process output and records any excess.
 type cappedBuffer struct {
-	bytes.Buffer
+	buf       bytes.Buffer // Embedding would let io.Copy bypass Write via ReadFrom.
 	limit     int
 	truncated bool
 }
 
+func (b *cappedBuffer) Bytes() []byte { return b.buf.Bytes() }
+
 func (b *cappedBuffer) Write(data []byte) (int, error) {
 	n := len(data)
-	if remaining := b.limit - b.Len(); len(data) > remaining {
+	if remaining := b.limit - b.buf.Len(); len(data) > remaining {
 		data = data[:remaining]
 		b.truncated = true
 	}
-	b.Buffer.Write(data)
+	b.buf.Write(data)
 	return n, nil
 }

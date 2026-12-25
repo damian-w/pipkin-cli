@@ -46,6 +46,12 @@ pipkin flash
 Pipkin installs only published stable firmware releases with its own major
 version. New releases stay drafts until they've been tested on hardware.
 
+If you have the GitHub CLI (`gh`) installed and signed in to github.com,
+`pipkin flash` uses `gh api` to look up the latest release or the version
+you requested. This uses your account's API quota. If `gh` is missing,
+signed out or unable to complete the request, Pipkin uses GitHub's public
+API anonymously. No GitHub account is required.
+
 The CLI obtains the stable release's flash manifest, downloads the required images
 and verifies their checksums. It checks the serial connection, current firmware
 when available, and the board's ESP chip and flash. These checks may briefly restart
@@ -127,11 +133,20 @@ before exiting. Unplugging, closing the terminal or losing power can still
 interrupt it.
 
 After an interrupted flash, reconnect the board and run the command Pipkin
-printed, or rerun `pipkin flash` and add `--reinstall` if needed. If the display
-doesn't enter its bootloader on its own, hold the BOOT button on the back of the
-display, run `pipkin flash` again and keep holding BOOT until "Writing firmware..."
-appears. This is more likely on Windows, where the flashing tool can switch only
-one USB control line at a time.
+printed, or rerun `pipkin flash` and add `--reinstall` if needed.
+
+If the bootloader doesn't respond during the first check, Pipkin offers to check
+the same port once more. Close other serial tools, unplug the display for a few
+seconds and plug it back into the same USB port. Answer `y` to retry. Pipkin
+checks the display again and asks separately before writing any firmware.
+If the port changes, cancel and run `pipkin flash` again to find the new port.
+
+If the connection still fails, try a different USB data cable connected directly
+to the computer. To enter the bootloader by hand, hold BOOT while plugging in
+the display, then release it and run `pipkin flash` again. If Pipkin reports
+that the display started its firmware instead of entering the bootloader,
+keep holding BOOT until "Writing firmware..." appears. After the command
+finishes, reconnect the display with BOOT released if the screen stays blank.
 
 A verification error means the CLI could not confirm the expected running firmware.
 Do not treat it as a completed update. Check the cable and port, try again, and run
@@ -142,10 +157,11 @@ command before writing; reinstalling does not bypass those checks.
 ## Flashing tool and platform support
 
 Pipkin's flashing tool runs only when you use `pipkin flash`, never in the
-background. GitHub requests carry no usage readings or sign-ins, and Pipkin has no
-telemetry. See [flashing-tool provenance and licences](esptool.md) for the pinned
-downloads, supported platforms (Windows ARM uses Windows 11's emulation), cache
-checks and the tool's third-party notices.
+background. Pipkin never sends GitHub your usage readings or credentials for
+Claude or Codex. Pipkin has no telemetry. See
+[flashing-tool provenance and licences](esptool.md) for the pinned downloads,
+supported platforms (Windows ARM uses Windows 11's emulation), cache checks and
+the tool's third-party notices.
 
 Building and flashing your own firmware with ESP-IDF remains available in the
 [source-build guide](https://github.com/damian-w/pipkin/blob/main/docs/development.md#build-firmware-from-source).
