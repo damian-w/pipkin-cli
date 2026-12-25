@@ -3,10 +3,12 @@ package pipkin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -109,6 +111,87 @@ func TestFirmwareReleaseStagesOneFrozenStableVersion(t *testing.T) {
 	}
 	if latest != 1 {
 		t.Fatal("latest firmware release was resolved more than once")
+	}
+}
+
+func TestFirmwareReleaseGitHubCLI(t *testing.T) {
+	dir := t.TempDir()
+	if data, err := exec.Command("go", "build", "-o", filepath.Join(dir, executableName("gh")), "./testdata/gh").CombinedOutput(); err != nil {
+		t.Fatalf("building gh fixture: %v\n%s", err, data)
+	}
+	t.Setenv("PATH", dir)
+	t.Setenv("GH_PROMPT_DISABLED", "0")
+	for _, mode := range []string{"latest", "tag", "missing", "signed-out", "failed", "invalid", "draft", "oversized", "cancelled"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newFirmwareHTTPFixture(t)
+			f.source.preferGH = true
+			ctx := context.Background()
+			version, endpoint := "", "latest"
+			fallback, reject := false, false
+			switch mode {
+			case "tag":
+				version, endpoint = "2.0.0", "tags/v2.0.0"
+			case "missing":
+				t.Setenv("PATH", t.TempDir())
+				fallback = true
+			case "signed-out", "failed":
+				fallback = true
+			case "invalid", "draft", "oversized":
+				reject = true
+			case "cancelled":
+				ctx = cancelledContext()
+				f.source.client.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+					t.Error("attempted an HTTP fallback after cancellation")
+					return nil, context.Canceled
+				})
+				reject = true
+			}
+			log := filepath.Join(t.TempDir(), "calls")
+			t.Setenv("PIPKIN_TEST_GH_LOG", log)
+			t.Setenv("PIPKIN_TEST_GH_MODE", mode)
+			f.metadata["draft"] = mode == "draft"
+			data, err := json.Marshal(f.metadata)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.metadata["draft"] = false // The anonymous endpoint always has a valid response.
+			if mode == "invalid" {
+				data = []byte("not JSON")
+			}
+			t.Setenv("PIPKIN_TEST_GH_RESPONSE", string(data))
+			release, err := f.source.stage(ctx, version, t.TempDir(), false)
+			if release != nil {
+				defer release.close()
+			}
+			if mode != "missing" && mode != "cancelled" {
+				calls, readErr := os.ReadFile(log)
+				if readErr != nil || string(calls) != "1|api|--hostname|github.com|repos/damian-w/pipkin/releases/"+endpoint+"\n" {
+					t.Fatalf("unexpected gh invocation: %q, %v", calls, readErr)
+				}
+			}
+			if reject {
+				if err == nil || len(f.requests) != 0 || mode == "cancelled" && !errors.Is(err, context.Canceled) ||
+					mode == "oversized" && !errors.Is(err, errReadTooLarge) {
+					t.Fatalf("expected failure without fallback, got %v, HTTP %v", err, f.requests)
+				}
+				return
+			}
+			if err != nil || release == nil || release.Tag != "v2.0.0" || len(f.requests) == 0 {
+				t.Fatal("failed to stage release", err, f.requests)
+			}
+			requests := f.requests
+			if fallback {
+				if requests[0] != "/releases/latest" {
+					t.Fatal("missing anonymous fallback", requests)
+				}
+				requests = requests[1:]
+			}
+			for _, request := range requests {
+				if !strings.HasPrefix(request, "/download/v2.0.0/") {
+					t.Fatal("unexpected HTTP request", request)
+				}
+			}
+		})
 	}
 }
 

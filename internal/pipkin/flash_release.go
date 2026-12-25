@@ -9,11 +9,13 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const firmwareRepository = "damian-w/pipkin"
@@ -138,6 +140,7 @@ func validateFirmwareManifest(m firmwareManifest, tag string) error {
 type firmwareSource struct {
 	api, downloads string
 	client         *http.Client
+	preferGH       bool
 }
 
 func publicFirmwareSource() firmwareSource {
@@ -176,10 +179,38 @@ type firmwareReleaseInfo struct {
 	} `json:"assets"`
 }
 
+// Let gh handle its own credentials. A single noninteractive API call also
+// tells us whether gh is installed and signed in. Only release metadata goes
+// through gh, and a successful response gets the same checks as a public one.
+func (s firmwareSource) releaseMetadata(ctx context.Context, path string) ([]byte, error) {
+	const limit = 1 << 20
+	if s.preferGH {
+		lookup, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(lookup, "gh", "api", "--hostname", "github.com", "repos/"+firmwareRepository+path)
+		cmd.Env = append(os.Environ(), "GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1",
+			"GH_TELEMETRY=0", "GH_FORCE_TTY=", "NO_COLOR=1")
+		cmd.WaitDelay = 2 * time.Second
+		output := cappedBuffer{limit: limit}
+		cmd.Stdout = &output
+		err := cmd.Run()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if err == nil {
+			if output.truncated {
+				return nil, errReadTooLarge
+			}
+			return output.Bytes(), nil
+		}
+	}
+	return s.get(ctx, s.api+path, limit)
+}
+
 // release reads one GitHub release and accepts only a published stable version.
-func (s firmwareSource) release(ctx context.Context, endpoint string) (firmwareReleaseInfo, error) {
+func (s firmwareSource) release(ctx context.Context, path string) (firmwareReleaseInfo, error) {
 	var release firmwareReleaseInfo
-	metadata, err := s.get(ctx, endpoint, 1<<20)
+	metadata, err := s.releaseMetadata(ctx, path)
 	if err != nil {
 		return release, err
 	}
@@ -193,12 +224,12 @@ func (s firmwareSource) release(ctx context.Context, endpoint string) (firmwareR
 }
 
 func (s firmwareSource) stage(ctx context.Context, selectedVersion, parent string, demo bool) (_ *firmwareRelease, err error) {
-	endpoint := s.api + "/releases/latest"
+	endpoint := "/releases/latest"
 	if selectedVersion != "" {
 		if !stableFirmwareVersion.MatchString(selectedVersion) {
 			return nil, errors.New("firmware version must be a stable version such as 2.1.0")
 		}
-		endpoint = s.api + "/releases/tags/v" + strings.TrimPrefix(selectedVersion, "v")
+		endpoint = "/releases/tags/v" + strings.TrimPrefix(selectedVersion, "v")
 	}
 	release, err := s.release(ctx, endpoint)
 	if err != nil {

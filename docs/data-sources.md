@@ -45,12 +45,16 @@ in Pipkin's files, terminal output, or display packets. Requests do not forward
 credentials through redirects. The CLI sends no analytics, activity pings or crash
 reports, and there is no Pipkin server receiving credentials or usage data.
 
-Installation and `pipkin update` download CLI releases from GitHub. `pipkin flash`
-checks and downloads firmware releases from GitHub, and downloads the pinned
-Espressif flashing tool there when it is not already cached. These requests do not
-include provider credentials or usage readings. See the [firmware guide](firmware.md).
+Installation and `pipkin update` download CLI releases from GitHub.
 `pipkin update` also checks GitHub for newer display firmware, using the
 version your display last reported. It never probes or flashes the display.
+
+When you run `pipkin flash`, Pipkin asks the GitHub CLI (`gh`) to look up the
+firmware release using your existing github.com sign-in. If that request
+can't run or fails, Pipkin checks anonymously. GitHub CLI handles authentication.
+Pipkin downloads the firmware files and the pinned Espressif flashing tool
+directly from GitHub without adding credentials. These requests never include
+Claude or Codex credentials or usage readings. See the [firmware guide](firmware.md).
 
 Saved readings and output identify accounts with an
 installation-specific hashed value, not a name, email address, provider account ID
