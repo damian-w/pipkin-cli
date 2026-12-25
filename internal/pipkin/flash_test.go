@@ -48,6 +48,7 @@ type fakeFirmwareFlasher struct {
 	table                  []byte
 	prefix                 []byte
 	probes, resets, erases int
+	probePorts             []string
 	writes                 [][]flashWriteImage
 	writeErr, resetErr     error
 	probeErr, readErr      error
@@ -59,8 +60,9 @@ type fakeFirmwareFlasher struct {
 	onReset                func(context.Context)
 }
 
-func (f *fakeFirmwareFlasher) Probe(ctx context.Context, _ string) (flashProbe, error) {
+func (f *fakeFirmwareFlasher) Probe(ctx context.Context, port string) (flashProbe, error) {
 	f.probes++
+	f.probePorts = append(f.probePorts, port)
 	if f.onProbe != nil {
 		f.onProbe(ctx, f.probes)
 	}
@@ -300,6 +302,111 @@ func TestFlashBootModeFailureExplainsBootButton(t *testing.T) {
 			// esptool's failed reset already started the firmware.
 			if f.tool.resets != 0 || f.tool.erases != 0 || len(f.tool.writes) != 0 || f.starts != 1 {
 				t.Fatal("boot-mode failure wrote, restarted the board again or left the helper stopped")
+			}
+		})
+	}
+}
+
+func TestFlashNoSerialStopsWithoutAnotherReset(t *testing.T) {
+	for _, tc := range []struct {
+		name, answer     string
+		failFrom, probes int
+		wantErr          error
+	}{
+		{"decline", "no\n", 1, 1, nil},
+		{"EOF", "", 1, 1, nil},
+		{"silent-again", "yes\nyes\n", 1, 2, errFlashNoSerial},
+		{"confirmation-probe", "yes\nyes\n", 2, 2, errFlashNoSerial},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFlashFixture(t)
+			f.final = nil
+			f.tool.onProbe = func(_ context.Context, probe int) {
+				if probe >= tc.failFrom {
+					f.tool.probeErr = fmt.Errorf("esptool failed: %w: exit status 2", errFlashNoSerial)
+				}
+			}
+			err := f.run(context.Background(), flashOptions{}, tc.answer)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("unexpected result: %v\n%s", err, f.output.String())
+			}
+			message := f.output.String()
+			if err != nil {
+				if !strings.Contains(err.Error(), "BOOT") {
+					t.Fatal("missing BOOT instructions", err)
+				}
+				message += err.Error()
+			}
+			if tc.failFrom == 1 && !strings.Contains(message, "Unplug") {
+				t.Fatal("missing reconnect instructions", message)
+			}
+			if strings.Contains(message, "exit status") || !strings.Contains(message, "USB") ||
+				!strings.Contains(strings.ToLower(message), "no firmware was written") || strings.Count(message, "[y/N]") != 1 {
+				t.Fatal(message)
+			}
+			if f.tool.probes != tc.probes || f.tool.resets != 0 || f.tool.erases != 0 || len(f.tool.writes) != 0 || f.stops != 1 || f.starts != 1 {
+				t.Fatalf("probes=%d resets=%d erases=%d writes=%d stops/starts=%d/%d", f.tool.probes, f.tool.resets, f.tool.erases, len(f.tool.writes), f.stops, f.starts)
+			}
+		})
+	}
+}
+
+func TestFlashNoSerialRetryMissingPort(t *testing.T) {
+	f := newFlashFixture(t)
+	f.tool.probeErr = errFlashNoSerial
+	f.actions.identity = func(_ context.Context, port string, _ time.Duration) (map[string]string, error) {
+		if port != "CHOSEN" {
+			t.Fatal("switched to a different display", port)
+		}
+		if f.tool.probes > 0 {
+			return nil, os.ErrNotExist
+		}
+		return nil, nil
+	}
+	err := f.run(context.Background(), flashOptions{Port: "CHOSEN"}, "y\n")
+	if err == nil || !strings.Contains(err.Error(), "CHOSEN") || !strings.Contains(err.Error(), "pipkin flash") ||
+		f.tool.probes != 1 || f.tool.resets != 0 || f.tool.erases != 0 || len(f.tool.writes) != 0 || f.starts != 1 {
+		t.Fatal(err, f.output.String())
+	}
+}
+
+func TestFlashNoSerialRetryRechecksIdentityAndRequiresConfirmation(t *testing.T) {
+	for _, tc := range []struct {
+		name, version, answer, want string
+		probes, resets, writes      int
+	}{
+		{"now-up-to-date", "2.0.1", "y\n", "up to date", 1, 0, 0},
+		{"retry-only", "2.0.0", "y\n", "Update now?", 2, 1, 0},
+		{"confirmed-update", "2.0.0", "yes\ny\n", "2.0.1 is running", 3, 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFlashFixture(t)
+			// Only the reconnected display answers the identity request.
+			f.final = testFlashIdentity(tc.version)
+			f.tool.onProbe = func(_ context.Context, probe int) {
+				if probe == 1 {
+					f.tool.probeErr = fmt.Errorf("esptool failed: %w: exit status 2", errFlashNoSerial)
+				} else {
+					f.tool.probeErr = nil
+					f.final = testFlashIdentity("2.0.1")
+				}
+			}
+			if err := f.run(context.Background(), flashOptions{Port: "CHOSEN"}, tc.answer); err != nil || !strings.Contains(f.output.String(), tc.want) {
+				t.Fatal(err, f.output.String())
+			}
+			for _, port := range f.tool.probePorts {
+				if port != "CHOSEN" {
+					t.Fatal("retry switched ports", f.tool.probePorts)
+				}
+			}
+			if f.identities < 2 || f.tool.erases != 0 || f.stops != 1 || f.starts != 1 {
+				t.Fatal("retry skipped identity, erased settings or failed to restore helper")
+			}
+			if f.tool.probes != tc.probes || f.tool.resets != tc.resets || len(f.tool.writes) != tc.writes {
+				t.Fatalf("probes=%d resets=%d writes=%d", f.tool.probes, f.tool.resets, len(f.tool.writes))
+			}
+			if tc.writes == 1 && (len(f.tool.writes[0]) != 1 || f.tool.writes[0][0].Offset != applicationOffset) {
+				t.Fatal("the reconnected display should receive an application-only update", f.tool.writes)
 			}
 		})
 	}

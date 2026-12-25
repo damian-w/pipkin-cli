@@ -40,6 +40,10 @@ var errFlashProcessCleanup = errors.New("could not stop all flashing-tool proces
 // instead of the ROM bootloader.
 var errFlashBootMode = errors.New("your display didn't enter its bootloader")
 
+// errFlashNoSerial is specific to connecting for flash-id. Once connected, a
+// failure still needs the usual board reset, even if the serial link went quiet.
+var errFlashNoSerial = errors.New("the bootloader didn't respond")
+
 type flashToolAsset struct{ Platform, Archive, SHA256 string }
 
 func (a flashToolAsset) binary() string {
@@ -482,6 +486,10 @@ func (t *flashTool) Probe(ctx context.Context, port string) (flashProbe, error) 
 	}
 	data, err := t.run(ctx, 35*time.Second, append(args, "flash-id")...)
 	if err != nil {
+		if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == 2 &&
+			!errors.Is(err, errFlashProcessCleanup) && bytes.Contains(data, []byte("Failed to connect to Espressif device: No serial data received.")) {
+			return flashProbe{}, errFlashNoSerial
+		}
 		return flashProbe{}, err
 	}
 	probe, err := parseFlashProbe(data)

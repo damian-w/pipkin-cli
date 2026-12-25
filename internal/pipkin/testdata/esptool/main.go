@@ -21,6 +21,10 @@ func main() {
 		file.Close()
 	}
 	for _, arg := range args {
+		if arg == os.Getenv("PIPKIN_TOOL_TEST_NO_SERIAL") && arg != "" {
+			fmt.Fprintln(os.Stderr, "Connecting.............\n\nERROR: A fatal error occurred: Failed to connect to Espressif device: No serial data received.")
+			os.Exit(2)
+		}
 		if arg == os.Getenv("PIPKIN_TOOL_TEST_FAIL") && arg != "" {
 			fmt.Fprintln(os.Stderr, "simulated device failure")
 			os.Exit(2)

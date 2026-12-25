@@ -127,11 +127,20 @@ before exiting. Unplugging, closing the terminal or losing power can still
 interrupt it.
 
 After an interrupted flash, reconnect the board and run the command Pipkin
-printed, or rerun `pipkin flash` and add `--reinstall` if needed. If the display
-doesn't enter its bootloader on its own, hold the BOOT button on the back of the
-display, run `pipkin flash` again and keep holding BOOT until "Writing firmware..."
-appears. This is more likely on Windows, where the flashing tool can switch only
-one USB control line at a time.
+printed, or rerun `pipkin flash` and add `--reinstall` if needed.
+
+If the bootloader doesn't respond during the first check, Pipkin offers to check
+the same port once more. Close other serial tools, unplug the display for a few
+seconds and plug it back into the same USB port. Answer `y` to retry. Pipkin
+checks the display again and asks separately before writing any firmware.
+If the port changes, cancel and run `pipkin flash` again to find the new port.
+
+If the connection still fails, try a different USB data cable connected directly
+to the computer. To enter the bootloader by hand, hold BOOT while plugging in
+the display, then release it and run `pipkin flash` again. If Pipkin reports
+that the display started its firmware instead of entering the bootloader,
+keep holding BOOT until "Writing firmware..." appears. After the command
+finishes, reconnect the display with BOOT released if the screen stays blank.
 
 A verification error means the CLI could not confirm the expected running firmware.
 Do not treat it as a completed update. Check the cable and port, try again, and run
