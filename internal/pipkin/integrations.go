@@ -171,7 +171,7 @@ func editCodexEvent(hooks hookObject, event, cmd string, add, remove bool) (bool
 			hooks[event] = keep
 		}
 	} else if !found && add {
-		group := hookObject{"hooks": []any{hookObject{"type": "command", "command": cmd, "timeout": 2}}}
+		group := hookObject{"hooks": []any{hookObject{"type": "command", "command": cmd, "timeout": 2, "statusMessage": "Pipkin"}}}
 		if matcher := questionMatchers[event]; matcher != "" {
 			group["matcher"] = matcher
 		}
@@ -275,7 +275,7 @@ func claudeIntegration(action string) (string, error) {
 	}
 	encoded, _ := json.Marshal(filepath.ToSlash(eventDir()))
 	files := map[string]string{
-		".claude-plugin/plugin.json": `{"name":"pipkin","version":"0.1.0","author":{"name":"Pipkin"},"description":"Notify Pipkin when local Claude Code usage changes."}` + "\n",
+		".claude-plugin/plugin.json": `{"name":"pipkin","displayName":"Pipkin","version":"0.1.0","author":{"name":"Pipkin"},"description":"Notify Pipkin when local Claude Code usage changes."}` + "\n",
 		"hooks/hooks.json":           `{"modules":["./register.js"]}` + "\n",
 		"hooks/register.js":          strings.Replace(claudeMod, `"PIPKIN_EVENT_DIR"`, string(encoded), 1),
 	}

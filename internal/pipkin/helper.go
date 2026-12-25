@@ -306,9 +306,9 @@ func (h *Helper) flush() {
 	}
 }
 
-// Claude Desktop observes the reset inventory independently of Claude Code.
-// Establish the account once with undated values, then patch the windows and
-// reset count separately so one source cannot make the other appear fresh.
+// Claude Desktop supplies a last-known reset count, not a live quota.
+// Firmware v2 applies a five-minute warning to every dated value. Keep the
+// cache date in CLI/JSON and date only the Claude Code windows on the wire.
 func (h *Helper) sendReading(provider string, r *Reading) bool {
 	account := provider + "_account"
 	changed := h.sent[account] != r.Account
@@ -330,7 +330,7 @@ func (h *Helper) sendReading(provider string, r *Reading) bool {
 		if r.Weekly == nil {
 			fields += " weekly=null"
 		}
-		balance := Reading{Account: r.Account, Observed: r.BankedObserved, ReportsBanked: true, Banked: r.Banked}
+		balance := Reading{Account: r.Account, ReportsBanked: true, Banked: r.Banked}
 		if !h.sendChanged(provider, prefix+"patch "+fields) || !h.sendChanged(provider+"_banked", prefix+"patch "+usageFields(&balance)) {
 			return false
 		}

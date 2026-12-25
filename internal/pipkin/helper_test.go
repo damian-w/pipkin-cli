@@ -620,8 +620,22 @@ func TestIndependentResetFreshnessAndAccountChanges(t *testing.T) {
 	h.flush()
 	if len(*lines) != 4 || !strings.Contains((*lines)[0], "mode=full account=a111 observed=null") ||
 		!strings.Contains((*lines)[1], "mode=patch account=a111 observed=1800000000 session=metered") || strings.Contains((*lines)[1], "banked") ||
-		!strings.Contains((*lines)[2], "mode=patch account=a111 observed=1799996400 banked=2") || !strings.Contains((*lines)[3], "kind=app") {
+		!strings.Contains((*lines)[2], "mode=patch account=a111 observed=null banked=2") || !strings.Contains((*lines)[3], "kind=app") {
 		t.Fatalf("bad initial packets: %q", *lines)
+	}
+	*lines = nil
+	if r.BankedObserved != testNow-3600 {
+		t.Fatal("USB serialization changed the saved reset timestamp")
+	}
+	r.BankedObserved = testNow
+	h.flush()
+	if len(*lines) != 0 {
+		t.Fatal("a cache date change alone must not renew the USB count")
+	}
+	r.Banked = new(int64(1))
+	h.flush()
+	if len(*lines) != 1 || !strings.Contains((*lines)[0], "mode=patch account=a111 observed=null banked=1") {
+		t.Fatalf("bad reset-only update: %q", *lines)
 	}
 	*lines = nil
 	r.Observed++

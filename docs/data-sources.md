@@ -55,8 +55,9 @@ A sign-out or confirmed identity change clears the previous balance.
   Opening **Settings → Usage** in Desktop refreshed this cache in Mac tests.
   Automatic refresh with Settings closed is unconfirmed. A reset used
   elsewhere may still appear. `pipkin usage` shows the balance's own age.
-  The display receives the total with a separate timestamp. A missing or
-  unreadable entry leaves the balance unknown.
+  The display receives the last-known total with unknown age. This keeps
+  an old reset inventory from triggering a warning for fresh usage.
+  A missing or unreadable entry leaves the balance unknown.
 
 The helper checks again roughly four minutes after a success. Optional
 signals can bring that forward to once per minute per provider during work.
@@ -122,6 +123,8 @@ integrations automatically. These commands modify only the selected setup.
 
 In **Codex Settings → Hooks**, review only the commands pointing at the
 installed Pipkin binary with `hook` or `question-hook` and your Pipkin home.
+Pipkin sets the Codex hook status message and the Claude Code mod display
+name to **Pipkin**. Codex may show the command path during review.
 Start new local sessions after setup or removal. Existing sessions can keep
 their previous settings. Run `pipkin tasks` during a turn to check detection.
 

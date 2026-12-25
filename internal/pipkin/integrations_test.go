@@ -58,8 +58,8 @@ func TestIntegrationsMergeAndRemoveOnlyThisInstall(t *testing.T) {
 		Hooks map[string][]struct {
 			Matcher string
 			Hooks   []struct {
-				Type, Command string
-				Timeout       int
+				Type, Command, StatusMessage string
+				Timeout                      int
 			}
 		}
 	}
@@ -79,7 +79,8 @@ func TestIntegrationsMergeAndRemoveOnlyThisInstall(t *testing.T) {
 			t.Fatal(group)
 		}
 		handler := group.Hooks[0]
-		if handler.Timeout != 2 || handler.Type != "command" || handler.Command != commandHintFor(runtime.GOOS, installedBinary(), false, command, "--home", appDir()) {
+		if handler.Timeout != 2 || handler.Type != "command" || handler.StatusMessage != "Pipkin" ||
+			handler.Command != commandHintFor(runtime.GOOS, installedBinary(), false, command, "--home", appDir()) {
 			t.Fatal(handler)
 		}
 	}
@@ -133,6 +134,11 @@ func TestIntegrationsClaudeModOwnership(t *testing.T) {
 	path := filepath.Join(root, "hooks", "register.js")
 	run("claude")
 	run("claude")
+	var manifest struct{ Name, DisplayName string }
+	if err := readJSON(filepath.Join(root, ".claude-plugin", "plugin.json"), &manifest); err != nil ||
+		manifest.Name != "pipkin" || manifest.DisplayName != "Pipkin" {
+		t.Fatalf("unexpected Claude mod identity: %+v (%v)", manifest, err)
+	}
 	data, err := os.ReadFile(path)
 	dir, _ := json.Marshal(filepath.ToSlash(eventDir()))
 	if err != nil || !bytes.Contains(data, dir) || bytes.Contains(data, []byte("PIPKIN_EVENT_DIR")) {

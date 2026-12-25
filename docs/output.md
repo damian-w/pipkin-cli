@@ -352,8 +352,10 @@ Use `codex login` or `claude auth login` to renew a sign-in.
 
 JSON is not a USB packet. The helper sends session/weekly windows, account,
 observation time and banked resets using the [display protocol](https://github.com/damian-w/pipkin/blob/main/docs/protocol.md).
-Claude windows and banked resets use independent timestamped patches after
-an initial full snapshot. A missing date stays unknown (`observed=null`).
+Claude windows and banked resets use separate patches after an initial full
+snapshot. Windows use their verified date when available. Claude's cached
+reset count uses `observed=null` on USB. Use `banked_observed` in JSON to
+check its age. Codex resets share their allowance timestamp.
 Plan, source, models, credits, extra usage, reset grant details and JSON errors
 stay on the computer.
 Unknown serial keys are rejected by the firmware, so adding display metrics
