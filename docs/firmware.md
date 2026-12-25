@@ -46,6 +46,12 @@ pipkin flash
 Pipkin installs only published stable firmware releases with its own major
 version. New releases stay drafts until they've been tested on hardware.
 
+If you have the GitHub CLI (`gh`) installed and signed in to github.com,
+`pipkin flash` uses `gh api` to look up the latest release or the version
+you requested. This uses your account's API quota. If `gh` is missing,
+signed out or unable to complete the request, Pipkin uses GitHub's public
+API anonymously. No GitHub account is required.
+
 The CLI obtains the stable release's flash manifest, downloads the required images
 and verifies their checksums. It checks the serial connection, current firmware
 when available, and the board's ESP chip and flash. These checks may briefly restart
@@ -151,10 +157,11 @@ command before writing; reinstalling does not bypass those checks.
 ## Flashing tool and platform support
 
 Pipkin's flashing tool runs only when you use `pipkin flash`, never in the
-background. GitHub requests carry no usage readings or sign-ins, and Pipkin has no
-telemetry. See [flashing-tool provenance and licences](esptool.md) for the pinned
-downloads, supported platforms (Windows ARM uses Windows 11's emulation), cache
-checks and the tool's third-party notices.
+background. Pipkin never sends GitHub your usage readings or credentials for
+Claude or Codex. Pipkin has no telemetry. See
+[flashing-tool provenance and licences](esptool.md) for the pinned downloads,
+supported platforms (Windows ARM uses Windows 11's emulation), cache checks and
+the tool's third-party notices.
 
 Building and flashing your own firmware with ESP-IDF remains available in the
 [source-build guide](https://github.com/damian-w/pipkin/blob/main/docs/development.md#build-firmware-from-source).

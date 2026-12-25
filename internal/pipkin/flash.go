@@ -96,7 +96,9 @@ func defaultFlashActions() flashActions {
 	return flashActions{
 		ports: candidatePorts, identity: readFlashIdentity, running: helperRunning, stop: stopHelper, start: startHelper,
 		load: func(ctx context.Context, selected string, demo bool) (*firmwareRelease, error) {
-			return publicFirmwareSource().stage(ctx, selected, filepath.Join(appDir(), "cache", "firmware"), demo)
+			source := publicFirmwareSource()
+			source.preferGH = true
+			return source.stage(ctx, selected, filepath.Join(appDir(), "cache", "firmware"), demo)
 		},
 		prepare: func(ctx context.Context, output io.Writer) (firmwareFlasher, error) {
 			return prepareFlashTool(ctx, output)
