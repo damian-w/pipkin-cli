@@ -147,14 +147,41 @@ func (s *boardSession) pause() error {
 	return nil
 }
 
-// bootModeFailure explains how to hold the board in its bootloader by hand.
-func (s *boardSession) bootModeFailure() error {
-	s.reset = nil // esptool's last reset already started the board's firmware.
+func (s *boardSession) probe(ctx context.Context, tool firmwareFlasher) (flashProbe, error) {
+	s.reset = tool.Reset // ROM probing can reset the board even when it fails midway.
+	probe, err := tool.Probe(ctx, s.port)
+	if err == nil {
+		return probe, nil
+	}
 	var help bytes.Buffer
 	lines := lineOutput{w: &help}
-	lines.line("", "Hold the BOOT button on the back of the display and run the same command again.")
-	lines.line("", `Keep holding BOOT until "Writing firmware..." appears.`)
-	return fmt.Errorf("%w, so no firmware was written.\n%s", errFlashBootMode, strings.TrimSuffix(help.String(), "\n"))
+	switch {
+	case errors.Is(err, errFlashNoSerial):
+		// A restart through esptool would repeat the failed connection. The
+		// board's state is unknown, so ask for a physical reconnect instead.
+		s.reset = nil
+		lines.line("", "Try a different USB data cable plugged directly into the computer.")
+		lines.line("", "Hold BOOT while plugging in the display, then release BOOT.")
+		lines.line("", "Close other serial tools and run the same command again.")
+		return probe, fmt.Errorf("%w on %s. No firmware was written.\n%s", errFlashNoSerial, terminalText(s.port), strings.TrimSuffix(help.String(), "\n"))
+	case errors.Is(err, errFlashBootMode):
+		s.reset = nil // esptool's last reset already started the board's firmware.
+		lines.line("", "Hold the BOOT button on the back of the display and run the same command again.")
+		lines.line("", `Keep holding BOOT until "Writing firmware..." appears.`)
+		return probe, fmt.Errorf("%w, so no firmware was written.\n%s", errFlashBootMode, strings.TrimSuffix(help.String(), "\n"))
+	default:
+		return probe, fmt.Errorf("could not check the ESP32 bootloader (close other serial tools, or hold BOOT while connecting): %w", err)
+	}
+}
+
+func (s *boardSession) retryConnection(ctx context.Context, input io.Reader, output io.Writer) (bool, error) {
+	lines := lineOutput{w: output}
+	lines.line("", "The bootloader didn't respond on "+s.port+".")
+	lines.line("", "Close other serial tools. Unplug the display, wait a few seconds, then plug it back into the same USB port.")
+	if lines.err != nil {
+		return false, lines.err
+	}
+	return confirmFlashPrompt(ctx, input, output, "Check the display again? [y/N] ")
 }
 
 func (s *boardSession) close(result *error) {
@@ -367,40 +394,53 @@ func runFlash(ctx context.Context, options flashOptions, input io.Reader, output
 	if err := session.pause(); err != nil {
 		return err
 	}
-	identity, err := actions.identity(ctx, port, 3500*time.Millisecond)
-	if err != nil {
-		return fmt.Errorf("could not inspect %s (check serial permissions and close other serial tools): %w", terminalText(port), err)
-	}
-	// A responding Pipkin names its board. Otherwise the probed chip decides it below.
 	var board displayBoard
-	if identity != nil {
-		if board, err = flashIdentityBoard(identity); err != nil {
-			return err
+	var probe flashProbe
+	var identity map[string]string
+	var installed string
+	// A reconnect can change the board. Start again at identity, on the same
+	// port, before deciding what to install or asking for write confirmation.
+	for attempt := range 2 {
+		identity, err = actions.identity(ctx, port, 3500*time.Millisecond)
+		if attempt == 1 && errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("the display hasn't returned on %s. No firmware was written.\nCheck the USB connection and run 'pipkin flash' again to find its port.", terminalText(port))
 		}
-		if err := release.selectBoard(board); err != nil {
-			return err
+		if err != nil {
+			return fmt.Errorf("could not inspect %s (check serial permissions and close other serial tools): %w", terminalText(port), err)
 		}
-	}
-	installed := ""
-	if identity != nil {
+		// A responding Pipkin names its board. Otherwise the probed chip decides it below.
 		installed = strings.TrimPrefix(identity["firmware"], "v")
-		if installed == target && !options.Reinstall {
-			return writeOutputLine(output, "", "Pipkin firmware "+target+" is up to date. Use --reinstall to flash it again.")
+		if identity != nil {
+			if board, err = flashIdentityBoard(identity); err != nil {
+				return err
+			}
+			if err := release.selectBoard(board); err != nil {
+				return err
+			}
+			if installed == target && !options.Reinstall {
+				return writeOutputLine(output, "", "Pipkin firmware "+target+" is up to date. Use --reinstall to flash it again.")
+			}
+			if newerVersion(identity["firmware"], release.Manifest.Version) && options.Version == "" {
+				return newerFirmware()
+			}
 		}
-		if newerVersion(identity["firmware"], release.Manifest.Version) && options.Version == "" {
-			return newerFirmware()
+		if err := writeOutputLine(output, "", "Checking your display. The screen may go blank for a moment."); err != nil {
+			return err
 		}
-	}
-	if err := writeOutputLine(output, "", "Checking your display. The screen may go blank for a moment."); err != nil {
-		return err
-	}
-	session.reset = tool.Reset // ROM probing can reset even when it fails midway.
-	probe, err := tool.Probe(ctx, port)
-	if errors.Is(err, errFlashBootMode) {
-		return session.bootModeFailure()
-	}
-	if err != nil {
-		return fmt.Errorf("could not check the ESP32 bootloader (close other serial tools, or hold BOOT while connecting): %w", err)
+		probe, err = session.probe(ctx, tool)
+		if err == nil {
+			break
+		}
+		if attempt == 1 || !errors.Is(err, errFlashNoSerial) {
+			return err
+		}
+		retry, err := session.retryConnection(ctx, input, output)
+		if err != nil {
+			return err
+		}
+		if !retry {
+			return writeOutputLine(output, "", "Cancelled. No firmware was written.")
+		}
 	}
 	if identity == nil {
 		board, _ = boardByChip(probe.Chip)
@@ -476,10 +516,7 @@ func runFlash(ctx context.Context, options flashOptions, input io.Reader, output
 	}
 	// A user can unplug or exchange boards while deciding. Recheck the physical
 	// device before the first write, rather than trusting its serial-port pathname.
-	confirmedProbe, err := tool.Probe(ctx, port)
-	if errors.Is(err, errFlashBootMode) {
-		return session.bootModeFailure()
-	}
+	confirmedProbe, err := session.probe(ctx, tool)
 	if err != nil {
 		return err
 	}

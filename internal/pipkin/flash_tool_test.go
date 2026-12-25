@@ -333,6 +333,20 @@ func TestFlashToolSubprocessBackend(t *testing.T) {
 		t.Fatalf("did not recognise a board that started its firmware: %v", err)
 	}
 	t.Setenv("PIPKIN_TOOL_TEST_BOOT_MODE", "")
+	t.Setenv("PIPKIN_TOOL_TEST_NO_SERIAL", "flash-id")
+	if _, err := tool.Probe(context.Background(), "COM7"); !errors.Is(err, errFlashNoSerial) {
+		t.Fatalf("missed a silent bootloader: %v", err)
+	}
+	t.Setenv("PIPKIN_TOOL_TEST_NO_SERIAL", "read-mem")
+	if _, err := tool.Probe(context.Background(), "COM7"); err == nil || errors.Is(err, errFlashNoSerial) || !strings.Contains(err.Error(), "could not check board security") {
+		t.Fatalf("a failed security check must not offer a reconnect: %v", err)
+	}
+	t.Setenv("PIPKIN_TOOL_TEST_NO_SERIAL", "")
+	t.Setenv("PIPKIN_TOOL_TEST_FAIL", "flash-id")
+	if _, err := tool.Probe(context.Background(), "COM7"); err == nil || errors.Is(err, errFlashNoSerial) || !strings.Contains(err.Error(), "simulated device failure") {
+		t.Fatalf("lost an unrelated esptool failure: %v", err)
+	}
+	t.Setenv("PIPKIN_TOOL_TEST_FAIL", "")
 	data, err := tool.Read(context.Background(), "COM7", 0x8000, 0x1000)
 	if err != nil || len(data) != 0x1000 {
 		t.Fatalf("read = %d, %v", len(data), err)
