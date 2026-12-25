@@ -28,9 +28,9 @@ a Pipkin account, API keys or another subscription.
   from 2.1.358 onwards.
 
 Install just the CLI for each service you use. Check that its account and
-workspace match the desktop app. This branch has been tested on macOS.
-For an unreleased build, follow [For developers](#for-developers) below.
-The installers download the latest published release.
+workspace match the desktop app. On Windows, Pipkin needs native `.exe`
+launchers for the provider CLIs. We've tested the new integrations with a
+physical display on macOS. Windows and Linux hardware testing is still pending.
 
 ## Install
 
