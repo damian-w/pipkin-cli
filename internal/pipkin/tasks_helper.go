@@ -25,29 +25,18 @@ func (h *Helper) invalidateTasks(now time.Time) {
 	if h.taskCancel != nil {
 		h.taskCancel()
 	}
-	// A fresh Codex watch starts on the next poll.
-	if watch := h.codexWatch.Swap(nil); watch != nil {
-		watch.close()
-	}
-	h.codexChanged.Store(false)
 }
 
 // pollTasks collects in the background so a slow app never delays the display.
-// Claude is read every taskPollEvery; Codex comes from its live watch, and a
-// change there polls at once. Task reads pause while the host sleeps.
 func (h *Helper) pollTasks(ctx context.Context, now time.Time) {
 	if h.collectTasks == nil || ctx.Err() != nil {
 		return
 	}
 	if h.power.asleep() {
-		if h.tasksCurrent || h.codexWatch.Load() != nil {
+		if h.tasksCurrent {
 			h.invalidateTasks(now)
 		}
 		return
-	}
-	h.watchCodexTasks(ctx)
-	if h.codexChanged.Swap(false) {
-		h.due["tasks"] = time.Time{}
 	}
 	select {
 	case result := <-h.taskResults:
@@ -83,31 +72,6 @@ func (h *Helper) pollTasks(ctx context.Context, now time.Time) {
 		case <-ctx.Done():
 		}
 	}()
-}
-
-func (h *Helper) watchCodexTasks(ctx context.Context) {
-	if h.startCodexWatch == nil || h.codexWatch.Load() != nil {
-		return
-	}
-	wake := h.taskWake
-	h.codexWatch.Store(h.startCodexWatch(ctx, func() {
-		h.codexChanged.Store(true)
-		signalTasks(wake)
-	}))
-}
-
-// collectLiveTasks reads Claude afresh and takes Codex from the live watch.
-func (h *Helper) collectLiveTasks(ctx context.Context) TaskSnapshot {
-	return collectTasksWith(ctx, time.Now, taskCollectors{
-		"claude": collectClaudeTasks,
-		"codex": func(context.Context) TaskProvider {
-			if watch := h.codexWatch.Load(); watch != nil {
-				return watch.current()
-			}
-			_, coverage := codexDesktopTasks()
-			return TaskProvider{Coverage: coverage}
-		},
-	})
 }
 
 // signalTasks wakes the helper loop without blocking; one pending wake is enough.

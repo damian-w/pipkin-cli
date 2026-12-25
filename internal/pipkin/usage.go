@@ -6,9 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
-	"strconv"
+	"os/exec"
 	"time"
 
 	"github.com/mattn/go-isatty"
@@ -23,61 +22,9 @@ func (e signedOutError) Error() string { return string(e) }
 
 func (e signedOutError) Is(target error) bool { return target == errSignedOut }
 
-// Never forward an existing app credential across a redirect, even on the same host.
-var usageHTTPClient = &http.Client{Timeout: 20 * time.Second,
-	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+type timeoutError struct{ message string }
 
-type usageRetryError struct {
-	message string
-	RetryAt time.Time
-}
-
-func (e *usageRetryError) Error() string { return e.message }
-
-func usageResponseError(response *http.Response) error {
-	message := fmt.Sprintf("Usage request returned HTTP %d", response.StatusCode)
-	if response.StatusCode != http.StatusTooManyRequests && response.StatusCode != http.StatusServiceUnavailable {
-		return errors.New(message)
-	}
-	now := time.Now()
-	retry := now.Add(15 * time.Minute)
-	value := response.Header.Get("Retry-After")
-	if seconds, err := strconv.ParseInt(value, 10, 64); err == nil && seconds >= 0 && seconds <= 7*86400 {
-		if candidate := now.Add(time.Duration(seconds) * time.Second); candidate.After(retry) {
-			retry = candidate
-		}
-	} else if candidate, err := http.ParseTime(value); err == nil && candidate.After(retry) {
-		retry = candidate
-	}
-	return &usageRetryError{message: message, RetryAt: retry}
-}
-
-// requestUsage sends a provider request; statusErrors maps provider-specific statuses.
-func requestUsage(request *http.Request, provider string, statusErrors map[int]error) ([]byte, error) {
-	request.Header.Set("Accept", "application/json")
-	response, err := usageHTTPClient.Do(request)
-	if err != nil {
-		return nil, offlineError{"Can't reach " + provider + ". Check your internet connection."}
-	}
-	defer response.Body.Close()
-	if err := statusErrors[response.StatusCode]; err != nil {
-		return nil, err
-	}
-	if response.StatusCode != http.StatusOK {
-		// Provider bodies can contain account details. Never forward them to logs.
-		return nil, usageResponseError(response)
-	}
-	data, err := readBounded(response.Body, 1<<20)
-	if err != nil {
-		return nil, errors.New("Usage response is unreadable or too large")
-	}
-	return data, nil
-}
-
-// Requests that never reach the provider are retried sooner than provider errors.
-type offlineError struct{ message string }
-
-func (e offlineError) Error() string { return e.message }
+func (e timeoutError) Error() string { return e.message }
 
 type providerResult struct {
 	provider   string
@@ -95,6 +42,18 @@ func collectProvider(parent context.Context, provider, salt string) providerResu
 		reading, err = fetchClaudeUsage(ctx, salt)
 	} else {
 		reading, err = fetchCodexUsage(ctx, salt)
+	}
+	switch {
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		err = timeoutError{"Timed out waiting for " + provider + ". Check your connection and CLI installation."}
+	case errors.Is(err, exec.ErrNotFound):
+		err = fmt.Errorf("Install the %s CLI and make it available to Pipkin.", provider)
+	case err == errSignedOut:
+		login := "codex login"
+		if provider == "claude" {
+			login = "claude auth login"
+		}
+		err = signedOutError("Sign in with a subscription using " + login + ".")
 	}
 	if reading == nil {
 		reading = &Reading{Account: provider}

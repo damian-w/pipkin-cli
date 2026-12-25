@@ -12,9 +12,8 @@ Codex allowance you have left, and when it resets, so you don't have to dig
 through settings in the middle of your work.
 
 This repository holds the helper that runs on your computer and keeps the display
-up to date. If you're signed in to Claude or Codex in their desktop apps, you're
-already set up. Pipkin uses those existing sign-ins, so there's nothing new to log
-into and no API key to find.
+up to date. Pipkin uses your existing command-line sign-ins. You don't need
+a Pipkin account, API keys or another subscription.
 
 ## What you need
 
@@ -22,7 +21,16 @@ into and no API key to find.
   ES3C40P board.
 - A USB **data** cable. Some cables only carry power and won't work.
 - A Mac, Windows PC or Linux computer.
-- The Claude desktop app, the Codex app, or both, signed in.
+- For ChatGPT, install [Codex CLI](https://learn.chatgpt.com/docs/cli) and
+  sign in with `codex login`.
+- For Claude, install [Claude Code](https://code.claude.com/docs/en/setup) and
+  sign in with `claude auth login`. Usage currently requires a 2.1 build
+  from 2.1.358 onwards.
+
+Install just the CLI for each service you use. Check that its account and
+workspace match the desktop app. This branch has been tested on macOS.
+For an unreleased build, follow [For developers](#for-developers) below.
+The installers download the latest published release.
 
 ## Install
 
@@ -48,22 +56,39 @@ irm https://pipkin.io/install.ps1 | iex
 Then plug in your display. Your numbers appear shortly, and Pipkin starts by
 itself each time you sign in to your computer.
 
-On a Mac, you may see a Keychain prompt asking about Claude's saved sign-in.
-Enter your Mac login password and choose **Always Allow** so Pipkin can keep
-reading it in the background. If you clicked something else, the
-[sign-in guide](docs/data-sources.md#existing-sign-ins) explains how to fix it.
+Run `pipkin usage` to check the sign-ins. The upgrade from 2.2.1 replaces
+Pipkin's direct access to saved credentials. No new Keychain approval for
+Pipkin is needed.
+
+## Optional task and usage updates
+
+Claude Code task detection works with the CLI alone. For Codex tasks, run
+`pipkin integrations codex`. To include Question cards, also run
+`pipkin integrations questions`. The latter passes every submitted prompt
+through the local hook in memory. Pipkin saves no prompt or answer text.
+
+Review Pipkin's commands in **Codex Settings → Hooks** and start a new local
+chat. In Claude Code, `pipkin integrations claude` installs an optional mod
+that prompts an earlier usage check when limits change. Start a new local
+Code session to load it. Run `pipkin integrations status` to check setup or
+`pipkin integrations remove` to undo it. See [data sources](docs/data-sources.md)
+for coverage and privacy details.
 
 ## What the display shows
 
-For each app, Pipkin shows how much of your current session and your weekly
-allowance is left, and when each one resets.
+Pipkin shows remaining session and weekly allowances when available. Some
+Codex plans have only a weekly limit. Blue dots show active tasks and amber
+dots show tasks waiting for you. The reset badge shows available resets.
+Claude's count is a last-known balance. To refresh it on a personal plan,
+open **Settings → Usage** in Claude Desktop and allow time for Pipkin's next
+check.
 
 The display goes to sleep with your computer and wakes up with it. On Mac and
 Windows, it also switches off when your screens do. If you unplug it, it
 reconnects on its own when you plug it back in.
 
-If a sign-in expires, open that app and sign in again. Pipkin picks it up
-automatically.
+If a sign-in expires, sign in again with the corresponding CLI and run
+`pipkin restart` to check immediately.
 
 ## Handy commands
 
@@ -75,14 +100,17 @@ installing so it can find `pipkin`.
 | --- | --- |
 | `pipkin status` | Checks Pipkin, your display and your allowance |
 | `pipkin usage` | Shows your Claude and Codex allowance right now |
+| `pipkin tasks` | Checks local CLI and desktop tasks |
+| `pipkin integrations status` | Checks the optional hooks and mod |
 | `pipkin restart` | Restarts Pipkin if the display stops updating |
 | `pipkin update` | Updates Pipkin to the latest version |
 | `pipkin flash` | Installs or updates the display's firmware |
 | `pipkin uninstall` | Removes Pipkin from your computer |
 
 Run `pipkin` on its own for a quick status check, or `pipkin help` to see every
-command. On Mac and Windows, `pipkin status` also shows what your Claude Code
-and Codex tasks are doing: working, waiting for you or idle.
+command. Task counts can include both terminal and local desktop sessions.
+Long silent tasks, remote work and conversations already open when you set up
+hooks can be missed.
 
 On a Mac or Linux, if the terminal says `pipkin: command not found`, use the
 command the installer printed, or `~/.local/bin/pipkin`.
@@ -103,20 +131,20 @@ covers supported boards and troubleshooting.
 
 ## Privacy
 
-Pipkin sends your Claude and Codex credentials only to their respective
-providers to read your usage. To show your tasks, Pipkin reads their status from
-the Claude and Codex apps on your computer. Any conversation text it passes
-through is discarded, never saved or sent. There's no telemetry or Pipkin
-account, and no Pipkin server ever sees your usage. Apart from that, it only
-contacts GitHub to download updates, firmware and the tool that installs
-firmware. If you're signed in with GitHub CLI (`gh`), `pipkin flash` uses it to
+The installed CLIs handle provider authentication. Pipkin asks them for usage
+and checks the account and workspace. It also checks local Claude caches for
+reading times and banked resets. Task detection uses the local Claude Code
+session list and optional Codex hooks. Pipkin saves opaque task identifiers
+and statuses, never transcripts. There's no telemetry or Pipkin server
+receiving readings. Pipkin uses GitHub to download updates, firmware and the
+tool that installs firmware. If you're signed in with GitHub CLI (`gh`), `pipkin flash` uses it to
 look up the firmware release. The [data sources guide](docs/data-sources.md) has
 the details.
 
 ## For developers
 
-Everything Pipkin reads is also available as JSON for your own scripts and
-dashboards: run `pipkin usage --json` or `pipkin tasks --json`, or see the
+Run `pipkin usage --json` or `pipkin tasks --json` to use the readings in
+your own scripts or dashboards. See the
 [JSON output reference](docs/output.md).
 The display talks a simple text [protocol](https://github.com/damian-w/pipkin/blob/main/docs/protocol.md) over USB serial.
 

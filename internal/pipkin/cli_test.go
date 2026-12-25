@@ -6,14 +6,13 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 )
 
 // testCommands returns the real command table with the given handlers; others fail the test if run.
 func testCommands(t *testing.T, output io.Writer, runs map[string]func([]string) error) []cliCommand {
-	commands := cliCommands("test", "license", "notices", runtime.GOOS, output)
+	commands := cliCommands("test", "license", "notices", output)
 	for i := range commands {
 		if run, ok := runs[commands[i].name]; ok {
 			commands[i].run = run
@@ -26,14 +25,14 @@ func testCommands(t *testing.T, output io.Writer, runs map[string]func([]string)
 }
 
 func recordingCommands(output io.Writer, calls *int) []cliCommand {
-	commands := cliCommands("test", "", "", runtime.GOOS, output)
+	commands := cliCommands("test", "", "", output)
 	for i := range commands {
 		commands[i].run = func([]string) error { *calls++; return nil }
 	}
 	return commands
 }
 
-var cliTestCommandNames = []string{"usage", "authorize", "status", "tasks", "start", "stop", "restart", "update", "flash", "uninstall", "install", "run", "version", "license"}
+var cliTestCommandNames = []string{"usage", "authorize", "integrations", "status", "tasks", "start", "stop", "restart", "update", "flash", "uninstall", "install", "run", "version", "license"}
 
 func TestCLIRejectsArgumentsBeforeInvokingCommands(t *testing.T) {
 	for _, command := range cliTestCommandNames {
@@ -41,7 +40,7 @@ func TestCLIRejectsArgumentsBeforeInvokingCommands(t *testing.T) {
 			calls := 0
 			code, err := dispatch([]string{command, option}, "test", recordingCommands(io.Discard, &calls), io.Discard)
 			if code != 1 || err == nil || calls != 0 || !strings.Contains(strings.ToLower(err.Error()), "usage: pipkin "+command) ||
-				command != "run" && !strings.Contains(err.Error(), `unknown option "`+option+`"`) {
+				command != "run" && command != "integrations" && !strings.Contains(err.Error(), `unknown option "`+option+`"`) {
 				t.Fatalf("%s %s: code=%d error=%v calls=%d", command, option, code, err, calls)
 			}
 		}
@@ -67,32 +66,28 @@ func TestCLIHelpHasNoCommandSideEffects(t *testing.T) {
 	}
 }
 
-func TestCLIUsageListsCommandsForPlatform(t *testing.T) {
-	for _, goos := range []string{"darwin", "linux", "windows"} {
-		t.Run(goos, func(t *testing.T) {
-			commands := cliCommands("test", "", "", goos, io.Discard)
-			menu := formatCLIUsage("test", commands)
-			if strings.Contains(menu, ", authorize") != (goos == "darwin") {
-				t.Fatalf("incorrect authorize visibility on %s: %q", goos, menu)
-			}
-			if strings.Contains(menu, "--json") || !strings.Contains(menu, "More: tasks, start, stop, install,") {
-				t.Fatalf("incorrect menu grouping on %s: %s", goos, menu)
-			}
-			for _, command := range []string{"usage", "status", "restart", "update", "flash", "uninstall"} {
-				if !strings.Contains(menu, "\n  "+command+" ") {
-					t.Fatalf("%s missing from %s command menu: %q", command, goos, menu)
-				}
-			}
-			text := menu
-			for _, command := range commands {
-				text += "\n" + command.syntax + "\n" + command.summary + "\n" + command.details
-			}
-			checkTerminalLines(t, text, false)
-		})
+func TestCLIUsageListsCommands(t *testing.T) {
+	commands := cliCommands("test", "", "", io.Discard)
+	menu := formatCLIUsage("test", commands)
+	if strings.Contains(menu, "authorize") || !strings.Contains(menu, "integrations") {
+		t.Fatalf("incorrect authorize visibility: %q", menu)
 	}
+	if strings.Contains(menu, "--json") || !strings.Contains(menu, "More: tasks, start, stop, install,") {
+		t.Fatalf("incorrect menu grouping: %s", menu)
+	}
+	for _, command := range []string{"usage", "status", "restart", "update", "flash", "uninstall"} {
+		if !strings.Contains(menu, "\n  "+command+" ") {
+			t.Fatalf("%s missing from command menu: %q", command, menu)
+		}
+	}
+	text := menu
+	for _, command := range commands {
+		text += "\n" + command.syntax + "\n" + command.summary + "\n" + command.details
+	}
+	checkTerminalLines(t, text, false)
 }
 
-func TestCLIGeneralHelpAndUnknownCommandUsePlatformMenu(t *testing.T) {
+func TestCLIGeneralHelpAndUnknownCommandUseMenu(t *testing.T) {
 	t.Setenv("PIPKIN_HOME", filepath.Join(t.TempDir(), "uninstalled"))
 	for _, args := range [][]string{nil, {"help"}, {"--help"}, {"-h"}, {"unknown"}} {
 		var output bytes.Buffer
@@ -132,7 +127,7 @@ func TestCLIRoutesJSONAndReportsFailures(t *testing.T) {
 func TestCLIVersionAliasesRemainScriptable(t *testing.T) {
 	for _, name := range []string{"version", "--version", "-v", "-V"} {
 		var out bytes.Buffer
-		code, err := dispatch([]string{name}, "test", cliCommands("test", "", "", "darwin", &out), &out)
+		code, err := dispatch([]string{name}, "test", cliCommands("test", "", "", &out), &out)
 		if code != 0 || err != nil || out.String() != "test\n" {
 			t.Fatalf("%s: %d, %v, %q", name, code, err, out.String())
 		}
@@ -147,7 +142,7 @@ func TestCLITyposSuggestWithoutExecuting(t *testing.T) {
 			t.Fatalf("%s: %d, %v, %d", name, code, err, calls)
 		}
 	}
-	commands := cliCommands("test", "", "", "linux", io.Discard)
+	commands := cliCommands("test", "", "", io.Discard)
 	if suggestCLICommand("ru", commands) != "" || suggestCLICommand("authoriz", commands) != "" {
 		t.Fatal("hidden commands were suggested")
 	}

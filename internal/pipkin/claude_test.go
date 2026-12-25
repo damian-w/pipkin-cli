@@ -1,29 +1,23 @@
 package pipkin
 
 import (
+	"bufio"
 	"bytes"
-	"context"
-	"crypto/aes"
-	"crypto/cipher"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
 )
 
 func TestClaudeUsageNormalization(t *testing.T) {
-	now := time.Date(2026, 9, 29, 12, 0, 0, 0, time.UTC)
-	r, err := parseClaudeUsage([]byte(`{"five_hour":{"utilization":13.25,"resets_at":"2026-09-29T15:00:00.123Z"},"seven_day":{"utilization":50,"resets_at":null},"seven_day_sonnet":{"utilization":25,"resets_at":"2026-10-02T00:00:00Z"},"seven_day_opus":null,"limits":[{"kind":"weekly_scoped","percent":42,"scope":{"model":{"display_name":"Fable"}},"resets_at":"2026-10-01T00:00:00Z"}],"extra_usage":{"is_enabled":true,"used_credits":1250,"monthly_limit":5000},"cedar_ember":{"eligible":true,"grants":[{"resets_left":2,"ends_at":"2026-10-01T00:00:00Z"},{"resets_left":5,"ends_at":"2026-09-01T00:00:00Z"}]}}`), now)
+	r, err := parseClaudeUsage([]byte(`{"five_hour":{"utilization":13.25,"resets_at":"2026-09-29T15:00:00.123Z"},"seven_day":{"utilization":50,"resets_at":null},"seven_day_sonnet":{"utilization":25,"resets_at":"2026-10-02T00:00:00Z"},"seven_day_opus":null,"limits":[{"kind":"weekly_scoped","percent":42,"scope":{"model":{"display_name":"Fable"}},"resets_at":"2026-10-01T00:00:00Z"}],"extra_usage":{"is_enabled":true,"used_credits":1250,"monthly_limit":5000},"seven_day_breakdown":{"as_of":"2026-09-29T12:00:00Z","utilization":10}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.Session == nil || r.Session.Used != 133 || r.Session.Reset != 1790694000 || r.Weekly.Used != 500 || r.Weekly.Reset != 0 {
+	if r.Observed != 1790683200 || r.Session == nil || r.Session.Used != 133 || r.Session.Reset != 1790694000 || r.Weekly.Used != 500 || r.Weekly.Reset != 0 {
 		t.Fatal("window conversion failed")
 	}
 	if len(r.Models) != 2 || r.Models["sonnet"].Used != 250 || r.Models["fable"].Used != 420 {
@@ -32,22 +26,12 @@ func TestClaudeUsageNormalization(t *testing.T) {
 	if *r.ExtraUsage.Used != 12.5 || *r.ExtraUsage.Limit != 50 || *r.ExtraUsage.Remaining != 37.5 {
 		t.Fatal("extra usage cents were not converted")
 	}
-	if r.Banked == nil || *r.Banked != 2 {
-		t.Fatal("expired reset grant counted")
-	}
-	if _, err := parseClaudeUsage([]byte(`{"five_hour":null,"seven_day":null}`), now); err == nil {
+	if _, err := parseClaudeUsage([]byte(`{"five_hour":null,"seven_day":null}`)); err == nil {
 		t.Fatal("missing windows accepted")
-	}
-	for _, raw := range []string{`{"five_hour":{"utilization":0},"cedar_ember":{}}`, `{"five_hour":{"utilization":0},"cedar_ember":{"eligible":true}}`, `{"five_hour":{"utilization":0},"cedar_ember":{"eligible":true,"grants":[{}]}}`} {
-		reading, err := parseClaudeUsage([]byte(raw), now)
-		if err != nil || reading.Banked != nil {
-			t.Fatal("unknown reset balance became zero")
-		}
 	}
 }
 
 func TestClaudeSessionNotStarted(t *testing.T) {
-	now := time.Date(2026, 9, 29, 12, 0, 0, 0, time.UTC)
 	for _, c := range []struct {
 		name, raw  string
 		notStarted bool
@@ -64,12 +48,12 @@ func TestClaudeSessionNotStarted(t *testing.T) {
 		{name: "missing session", raw: `null`, missing: true},
 		{name: "nonzero usage", raw: `{"utilization":10,"resets_at":null}`},
 		{name: "rounded usage", raw: `{"utilization":0.01,"resets_at":null}`},
-		{name: "negative usage", raw: `{"utilization":-1,"resets_at":null}`},
+		{name: "negative usage", raw: `{"utilization":-1,"resets_at":null}`, missing: true},
 		{name: "active zero usage", raw: `{"utilization":0,"resets_at":"2026-09-29T15:00:00Z"}`, reset: 1790694000},
 		{name: "active", raw: `{"utilization":10,"resets_at":"2026-09-29T15:00:00Z"}`, reset: 1790694000},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			r, err := parseClaudeUsage([]byte(`{"five_hour":`+c.raw+`,"seven_day":{"utilization":0,"resets_at":null}}`), now)
+			r, err := parseClaudeUsage([]byte(`{"five_hour":` + c.raw + `,"seven_day":{"utilization":0,"resets_at":null}}`))
 			if err != nil || (r.Session == nil) != c.missing {
 				t.Fatalf("session parsing: reading=%+v err=%v", r, err)
 			}
@@ -98,191 +82,104 @@ func TestClaudeSessionNotStarted(t *testing.T) {
 	}
 }
 
-func TestClaudeActiveOrganizationCookie(t *testing.T) {
+func TestClaudeControl(t *testing.T) {
+	const replies = `{"type":"system","debug":"private"}
+{"type":"control_response","response":{"request_id":"initialize","subtype":"success","response":{"claude_code_version":"2.1.358","stored_login_organization_uuid":"private","account":{"email":"private@example.invalid"}}}}
+{"type":"control_response","response":{"request_id":"get_usage","subtype":"success","response":{"subscription_type":"max","rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":11},"seven_day":{"utilization":2},"model_scoped":[{"display_name":"Fable","utilization":0},{"display_name":"weekly","utilization":86}],"extra_usage":{"is_enabled":true,"used_credits":10}},"behaviors":"private"}}}`
+	var sent bytes.Buffer
+	run := func(data string) (*Reading, error) {
+		sent.Reset()
+		return claudeReport(json.NewEncoder(&sent), bufio.NewScanner(strings.NewReader(data)), identity{"private@example.invalid", "private"}, "test-salt")
+	}
+	r, err := run(replies)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Observed != 0 || r.Banked != nil || len(r.Models) != 1 || r.Session.Used != 110 || r.Weekly.Used != 20 || r.Models["fable"].Used != 0 || r.ExtraUsage == nil || r.ExtraUsage.Used == nil || *r.ExtraUsage.Used != 0.1 {
+		t.Fatalf("bad fallback snapshot %+v", r)
+	}
+	out, _ := json.Marshal(r)
+	if bytes.Contains(out, []byte("private")) || strings.Count(sent.String(), "\n") != 2 || strings.Count(sent.String(), `"type":"control_request"`) != 2 || !strings.Contains(sent.String(), `"skip_behaviors":true`) {
+		t.Fatalf("unexpected control traffic %s %s", sent.String(), out)
+	}
+	if _, err := run(strings.Replace(replies, `"rate_limits_available":true`, `"rate_limits_available":false`, 1)); err == nil {
+		t.Fatal("accepted unavailable limits")
+	}
+	for _, version := range []string{"2.1.357", "2.1.+358", "2.2.0", "3.0.0", ""} {
+		if _, err := run(strings.Replace(replies, "2.1.358", version, 1)); err == nil || strings.Contains(sent.String(), "get_usage") {
+			t.Fatal("unverified version requested usage", version)
+		}
+	}
+	if _, err := run(strings.ReplaceAll(replies, "success", "error")); err == nil || strings.Contains(err.Error(), "private") {
+		t.Fatal("unsanitized control failure")
+	}
+}
+
+func TestClaudeWorkspaceMismatch(t *testing.T) {
+	const init = `{"type":"control_response","response":{"request_id":"initialize","subtype":"success","response":{"claude_code_version":"2.1.358","stored_login_organization_uuid":"other","account":{"email":"a@example.invalid"}}}}`
+	var sent bytes.Buffer
+	r, err := claudeReport(json.NewEncoder(&sent), bufio.NewScanner(strings.NewReader(init)), identity{"a@example.invalid", "expected"}, "test-salt")
+	if !errors.Is(err, errSwitched) || r != nil || strings.Contains(sent.String(), "get_usage") {
+		t.Fatal("queried mismatched workspace", err)
+	}
+}
+
+func TestClaudeExtraUsage(t *testing.T) {
+	x := claudeExtra([]byte(`{"is_enabled":true,"used_credits":1250,"monthly_limit":5000,"resets_at":"2026-09-29T15:00:00Z"}`))
+	if x == nil || !x.Enabled || x.Currency != "USD" || *x.Used != 12.5 || *x.Limit != 50 || *x.Remaining != 37.5 || x.Reset != 1790694000 {
+		t.Fatal(x)
+	}
+	x = claudeExtra([]byte(`{"is_enabled":true,"currency":"aud","used_credits":125,"monthly_limit":0}`))
+	if x == nil || x.Currency != "AUD" || *x.Used != 1.25 || x.Limit != nil || x.Remaining != nil {
+		t.Fatal(x)
+	}
+	x = claudeExtra([]byte(`{"used_credits":200,"monthly_limit":100}`))
+	if x == nil || *x.Remaining != 0 {
+		t.Fatal(x)
+	}
+	if claudeExtra([]byte("null")) != nil || claudeExtra([]byte(`{"used_credits":"bad"}`)) != nil {
+		t.Fatal("invalid extra usage")
+	}
+}
+
+func TestClaudeMatchedCache(t *testing.T) {
 	dir := t.TempDir()
-	writeClaudeOrgTestCookies(t, filepath.Join(dir, "Cookies"), claudeOrgTestCookie{host: ".claude.ai", encrypted: []byte("test ciphertext"), updated: 1})
-	org := claudeOrgTestFirst
-	hash := sha256.Sum256([]byte(".claude.ai"))
-	decrypt := func([]byte) ([]byte, error) { return append(hash[:], []byte(org)...), nil }
-	if got, err := claudeActiveOrg(context.Background(), dir, decrypt); err != nil || got != org {
-		t.Fatal("active organization cookie failed")
-	}
-	wrongHash := sha256.Sum256([]byte("untrusted.invalid"))
-	decrypt = func([]byte) ([]byte, error) { return append(wrongHash[:], []byte(org)...), nil }
-	if _, err := claudeActiveOrg(context.Background(), dir, decrypt); err == nil {
-		t.Fatal("foreign-host cookie accepted")
-	}
-}
-
-func TestClaudeDesktopSelection(t *testing.T) {
-	now := time.Date(2026, 9, 29, 12, 0, 0, 0, time.UTC)
-	v2 := map[string]json.RawMessage{claudeOrgTestKey(claudeOrgTestAccount, claudeOrgTestFirst, "user:profile user:inference"): claudeOrgTestEntry()}
-	if c, err := selectClaudeDesktopToken(v2, nil, claudeOrgTestAccount, claudeOrgTestFirst, now); err != nil || c.AccessToken == "" {
-		t.Fatal("active scoped login missing")
-	}
-	if _, err := selectClaudeDesktopToken(v2, nil, claudeOrgTestForeign, claudeOrgTestFirst, now); err == nil {
-		t.Fatal("foreign account selected")
-	}
-}
-
-func TestClaudeScopeSetPrecedence(t *testing.T) {
-	account, org := claudeOrgTestAccount, claudeOrgTestFirst
-	now := time.Date(2026, 9, 29, 12, 0, 0, 0, time.UTC)
-	v1 := map[string]json.RawMessage{claudeOrgTestKey("", org, "user:profile user:inference"): claudeOrgTestEntry()}
-	for _, scopes := range []string{"user:profile user:inference", "user:inference user:profile", "user:profile user:inference user:profile", "user:inference   user:profile"} {
-		for _, value := range []string{`null`, `{"token":"synthetic-expired","expiresAt":1}`} {
-			v2 := map[string]json.RawMessage{claudeOrgTestKey(account, org, scopes): json.RawMessage(value)}
-			if _, err := selectClaudeDesktopToken(v2, v1, account, org, now); !errors.Is(err, errSignedOut) {
-				t.Fatal("V2 scope set resurrected an equivalent older login")
-			}
-		}
-	}
-	cache := map[string]json.RawMessage{
-		claudeOrgTestKey("", org, "user:profile user:inference"):      claudeOrgTestEntry(),
-		claudeOrgTestKey(account, org, "user:inference user:profile"): json.RawMessage(`null`),
-	}
-	if _, err := selectClaudeDesktopToken(cache, nil, account, org, now); !errors.Is(err, errSignedOut) {
-		t.Fatal("scoped tombstone did not override an unscoped alias")
-	}
-}
-
-func TestClaudeCBCValidation(t *testing.T) {
-	key, err := claudeCBCKey([]byte("test-only-password"), 1003)
-	if err != nil {
-		t.Fatal(err)
-	}
-	block, _ := aes.NewCipher(key)
-	want := []byte(`{"token":"test-only"}`)
-	padding := aes.BlockSize - len(want)%aes.BlockSize
-	ciphertext := append(append([]byte(nil), want...), bytes.Repeat([]byte{byte(padding)}, padding)...)
-	cipher.NewCBCEncrypter(block, bytes.Repeat([]byte{' '}, aes.BlockSize)).CryptBlocks(ciphertext, ciphertext)
-	encrypted := append([]byte("v10"), ciphertext...)
-	if got, err := decryptClaudeCBC(encrypted, key); err != nil || !bytes.Equal(got, want) {
-		t.Fatal("safeStorage round trip failed")
-	}
-	for _, invalid := range [][]byte{nil, []byte("v10"), []byte("v20unsupported"), append(encrypted, 0)} {
-		if _, err := decryptClaudeCBC(invalid, key); err == nil {
-			t.Fatal("malformed ciphertext accepted")
-		}
-	}
-}
-
-// Explicit opt-in because this reads the user's existing Desktop login and calls Anthropic.
-// Only normalized usage is printed, never credentials, identity, or response bodies.
-func TestClaudeDesktopLive(t *testing.T) {
-	if os.Getenv("PIPKIN_LIVE_TEST_CLAUDE") != "1" {
-		t.Skip("set PIPKIN_LIVE_TEST_CLAUDE=1 for a read-only Desktop probe")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	credential, err := loadClaudeCredentialFor(ctx, runtime.GOOS,
-		func(context.Context) (claudeCredential, error) { return claudeCredential{}, errCredentialMissing },
-		loadClaudeDesktopCredential)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if credential.source != "claude-desktop" {
-		t.Fatal("probe did not use the GUI login")
-	}
-	r, err := fetchClaudeCredentialUsage(ctx, credential, "live-test-only")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Logf("GUI source=%s session=%v weekly=%v model_windows=%d extra_reported=%t resets_reported=%t", r.Source, r.Session, r.Weekly, len(r.Models), r.ExtraUsage != nil, r.ReportsBanked)
-}
-
-func TestClaudeHTTPTrustBoundary(t *testing.T) {
-	account, org := claudeOrgTestAccount, claudeOrgTestFirst
-	credential := claudeCredential{AccessToken: "test-only-token", source: "claude-desktop", identity: account + "|" + org}
-	calls := 0
-	stubUsageHTTP(t, func(req *http.Request) *http.Response {
-		calls++
-		if req.URL.Scheme != "https" || req.URL.Host != "api.anthropic.com" || req.Method != "GET" || req.Header.Get("Authorization") != "Bearer test-only-token" {
-			t.Fatal("credential sent outside expected read-only endpoint")
-		}
-		response := testResponse(req, http.StatusFound, "secret response content")
-		response.Header.Set("Location", "https://untrusted.invalid/")
-		return response
-	})
-	if _, err := fetchClaudeCredentialUsage(context.Background(), credential, "salt"); err == nil || strings.Contains(err.Error(), "secret") || calls != 1 {
-		t.Fatal("redirect or response error leaked data")
-	}
-	stubUsageHTTP(t, func(req *http.Request) *http.Response {
-		body := `{"five_hour":{"utilization":10}}`
-		if strings.HasSuffix(req.URL.Path, "profile") {
-			body = `{"account":{"uuid":"` + claudeOrgTestForeign + `"},"organization":{"uuid":"` + org + `"}}`
-		}
-		return testResponse(req, http.StatusOK, body)
-	})
-	if _, err := fetchClaudeCredentialUsage(context.Background(), credential, "salt"); !errors.Is(err, errSignedOut) {
-		t.Fatal("account mismatch was accepted")
-	}
-	stubUsageHTTP(t, func(req *http.Request) *http.Response {
-		body := `{"five_hour":{"utilization":10}}`
-		if strings.HasSuffix(req.URL.Path, "profile") {
-			body = `{"account":{"uuid":"` + account + `"},"organization":{"uuid":"` + org + `","organization_type":"claude_max"}}`
-		}
-		return testResponse(req, http.StatusOK, body)
-	})
-	if r, err := fetchClaudeCredentialUsage(context.Background(), credential, "salt"); err != nil || r.Plan != "max" || strings.Contains(r.Account, account) {
-		t.Fatal("verified account usage failed")
-	}
-}
-
-func isolateClaudeDesktop(t *testing.T) (home, dir string) {
-	t.Helper()
-	home = t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
-	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
-	t.Setenv("LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))
-	dir = claudeDesktopDirs()[0]
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	return home, dir
-}
-
-func TestClaudeDesktopSignedIn(t *testing.T) {
-	_, dir := isolateClaudeDesktop(t)
-	if claudeDesktopSignedIn() {
-		t.Fatal("signed in without a Claude Desktop config")
-	}
-	config := filepath.Join(dir, "config.json")
-	for _, raw := range []string{`{"locale":"en-AU"}`, `{"oauth:tokenCacheV2":null}`, `{"oauth:tokenCache":null,"oauth:tokenCacheV2":null}`} {
-		if err := os.WriteFile(config, []byte(raw), 0o600); err != nil {
+	t.Setenv("CLAUDE_CONFIG_DIR", dir)
+	id := identity{"me@example.invalid", testOrg}
+	base := `{"oauthAccount":{"accountUuid":"00000000-0000-4000-8000-000000000020","emailAddress":"me@example.invalid","organizationUuid":"` + testOrg + `"},
+ "unrelated":"private","cachedUsageUtilization":{"accountUuid":"00000000-0000-4000-8000-000000000020","fetchedAtMs":1798204656000,
+ "utilization":{"five_hour":{"utilization":1},"seven_day":{"utilization":2},
+ "limits":[{"kind":"weekly_scoped","percent":3,"scope":{"model":{"display_name":"Fable"}}}]}}}`
+	for _, tc := range []struct {
+		old, new string
+		matched  bool
+	}{
+		{"", "", true}, {"000000000020", "000000000021", false}, {"me@example.invalid", "you@example.invalid", false},
+		{testOrg, "00000000-0000-4000-8000-000000000010", false},
+		{"1798204656000", "1798205656000", false}, {"1798204656000", "0", false},
+		{`"utilization":1`, `"utilization":2`, false}, {`"percent":3`, `"percent":4`, false},
+		{`"utilization":2`, `"utilization":5`, false}, {"Fable", "Unknown", false},
+		{"cachedUsageUtilization", "cachedMissing", false},
+		{`"limits":`, `"extra_usage":{"is_enabled":true},"limits":`, false},
+	} {
+		if err := os.WriteFile(filepath.Join(dir, ".claude.json"), []byte(strings.Replace(base, tc.old, tc.new, 1)), 0600); err != nil {
 			t.Fatal(err)
 		}
-		if claudeDesktopSignedIn() {
-			t.Fatal("signed in with a config that holds no sign-in")
+		now := time.Unix(1798204656+400, 0)
+		r, err := parseClaudeUsage([]byte(`{"five_hour":{"utilization":1},"seven_day":{"utilization":2},"model_scoped":[{"display_name":"Fable","utilization":3}]}`))
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	if err := os.WriteFile(config, []byte(`{"oauth:tokenCacheV2":"synthetic"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if !claudeDesktopSignedIn() {
-		t.Fatal("saved Claude Desktop sign-in not found")
-	}
-}
-
-func TestClaudeNullDesktopCacheAllowsCodeFallback(t *testing.T) {
-	if runtime.GOOS == "darwin" {
-		t.Skip("Code fallback would consult the native Keychain")
-	}
-	home, dir := isolateClaudeDesktop(t)
-	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
-	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"lastKnownAccountUuid":"11111111-1111-1111-1111-111111111111","oauth:tokenCacheV2":null}`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(claudeConfig(), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(claudeConfig(), ".credentials.json"), []byte(`{"claudeAiOauth":{"accessToken":"synthetic-code","expiresAt":4102444800000}}`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	credential, err := loadClaudeCredential(context.Background())
-	if err != nil || credential.source != "claude-auth-file" || credential.AccessToken != "synthetic-code" {
-		t.Fatalf("null Desktop cache blocked Code fallback: %v", err)
+		r.Plan = "max"
+		r.matchClaudeTime(id, now)
+		if (r.Observed == 1798204656) != tc.matched || !tc.matched && r.Observed != 0 {
+			t.Fatalf("bad age for %+v", tc)
+		}
+		data, _ := json.Marshal(r)
+		for _, secret := range []string{"private", id.user, id.workspace, "000000000020"} {
+			if strings.Contains(string(data), secret) {
+				t.Fatal("leaked profile")
+			}
+		}
 	}
 }

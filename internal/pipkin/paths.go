@@ -1,6 +1,7 @@
 package pipkin
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -86,3 +87,20 @@ func lockPath() string     { return filepath.Join(appDir(), "helper.lock") }
 func pidPath() string      { return filepath.Join(appDir(), "helper.pid") }
 func logPath() string      { return filepath.Join(appDir(), "helper.log") }
 func claudeConfig() string { return envOr("CLAUDE_CONFIG_DIR", filepath.Join(homeDir(), ".claude")) }
+
+func eventDir() string { return filepath.Join(appDir(), "events") }
+
+func ensureEventDir() error {
+	if err := os.MkdirAll(eventDir(), 0700); err != nil {
+		return err
+	}
+	return privateDir(eventDir())
+}
+
+func privateDir(dir string) error {
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() || runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
+		return errors.New("Pipkin needs a private events directory")
+	}
+	return nil
+}

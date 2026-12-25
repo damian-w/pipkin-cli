@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -19,10 +18,6 @@ import (
 var repository = envOr("PIPKIN_REPOSITORY", "damian-w/pipkin-cli")
 
 func lockInstallation() (io.Closer, error) { return acquireFileLock(installationLockPath()) }
-
-func authorizeReplacement(noticeOut, warningOut io.Writer) {
-	authorizeInstalledHelperWithNoticeFor(runtime.GOOS, claudeDesktopSignedIn, (*exec.Cmd).Run, noticeOut, warningOut)
-}
 
 func installCommand() error {
 	return runInstallCommand(os.Stdout, installCommandDeps{
@@ -41,8 +36,7 @@ func installCommand() error {
 		launcherMissing: launcherMissing, config: initializedInstallConfig,
 		actions: helperInstallationActions(), activate: activateBinaries,
 		configure: installLauncher, undo: removeLauncher,
-		authorize: authorizeReplacement,
-		hint:      commandHint, pathFix: installPathFix(runtime.GOOS, launcherPath(), onPath(filepath.Dir(launcherPath()))),
+		hint: commandHint, pathFix: installPathFix(runtime.GOOS, launcherPath(), onPath(filepath.Dir(launcherPath()))),
 		permissionHint: serialPermissionHint,
 	})
 }
@@ -135,21 +129,6 @@ func restartHelper(stop, start func() error) error {
 	return nil
 }
 
-func authorizeInstalledHelperWithNoticeFor(goos string, signedIn func() bool, run func(*exec.Cmd) error, noticeOut, warningOut io.Writer) {
-	if goos != "darwin" || !signedIn() {
-		return
-	}
-	_ = writeOutputLine(noticeOut, "", authorizePromptNotice)
-	// The updater is still the old executable. Keychain permission must be given
-	// to the replacement at its final path, before its first background read.
-	command := exec.Command(installedBinary(), "authorize")
-	command.Stdin, command.Stdout, command.Stderr = os.Stdin, io.Discard, io.Discard
-	command.Env = append(os.Environ(), "PIPKIN_AUTHORIZE_NESTED=1")
-	if run(command) != nil {
-		fmt.Fprintf(warningOut, "Pipkin can't read Claude's sign-in yet. Run %s.\n", commandHint("authorize"))
-	}
-}
-
 func latestTag() (string, error) {
 	client := &http.Client{Timeout: 30 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -205,7 +184,6 @@ func updateCommand() error {
 			return stageReleaseBinaries(release, filepath.Dir(installedBinary()), runtime.GOOS, runtime.GOARCH)
 		},
 		config: initializedConfig, actions: helperInstallationActions(), activate: activateBinaries,
-		authorize: authorizeReplacement,
 		advisory: func(out io.Writer) {
 			writeFirmwareAdvisory(out, cachedDisplayFirmware, latestFirmwareAdvisoryTag, commandHint)
 		},
@@ -215,7 +193,7 @@ func updateCommand() error {
 func uninstallCommand() error {
 	return runUninstallCommand(os.Stdout, uninstallDependencies{
 		goos: runtime.GOOS, target: installationRemovalTarget,
-		lock: lockInstallation,
-		stop: stopHelper, startup: removeAutostart, launcher: removeLauncher, remove: removeInstallation,
+		lock:         lockInstallation,
+		integrations: removeIntegrations, stop: stopHelper, startup: removeAutostart, launcher: removeLauncher, remove: removeInstallation,
 	})
 }

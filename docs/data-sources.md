@@ -1,49 +1,72 @@
 # Data sources and privacy
 
-Pipkin reads subscription usage from the Codex and Claude accounts already
-signed in on your computer. It does not require their CLIs or a separate login.
-Provider compatibility can change when the desktop apps or services change.
-Unavailable data is shown as unknown, never as a full allowance. A Claude session
-that hasn't started yet shows as starting with your first message, with no
-countdown.
-
 ## Existing sign-ins
 
-For Claude, Pipkin uses the account selected in the Claude desktop app. It reads
-the app's saved sign-in and decrypts it in memory. If the desktop app isn't signed
-in, Pipkin can use an existing Claude Code sign-in instead. On a Mac, Pipkin tries
-the Claude Code sign-in first to avoid an extra Keychain prompt, but only when
-Claude confirms it belongs to the same account as the desktop app.
+Install the CLI for each provider you use and sign in with a subscription.
+The helper uses the local CLI profile, which can differ from the desktop app.
+Check both the account and the selected workspace if the numbers differ.
 
-For Codex, Pipkin uses the Codex app's saved subscription sign-in, from its auth
-file or your system's credential store. API keys aren't used.
+| Provider | Setup | Check |
+| --- | --- | --- |
+| ChatGPT | [Codex CLI](https://learn.chatgpt.com/docs/cli) and `codex login` | `codex login status` |
+| Claude | [Claude Code](https://code.claude.com/docs/en/setup) and `claude auth login` | `claude auth status` |
 
-On Windows, a running Claude app can lock the file that records which
-organization you've selected. Pipkin then uses the organization in Claude's saved
-sign-in, but only when your account has exactly one, and checks it with Claude
-before showing usage. If you belong to several organizations, usage is
-unavailable until the file can be read. If you've just switched organizations,
-Pipkin may show the previous one until Claude saves the change.
+Run `pipkin usage` to check the result. If the background helper can't find
+a CLI, compare `pipkin status` with `pipkin usage`. The service can have a
+different PATH and profile from your shell. Pipkin checks absolute PATH
+entries, `~/.local/bin` and on macOS also `/opt/homebrew/bin` and
+`/usr/local/bin`. It ignores the current directory. Windows needs native
+`.exe` launchers. Shell aliases and `.cmd` wrappers don't work.
 
-On a Mac, installing Pipkin may ask for permission to read the
-`Claude Safe Storage` Keychain item, which unlocks Claude's saved data. Enter your
-Mac login password and choose **Always Allow** so Pipkin can read it in the
-background. If you blocked it or cancelled, run `pipkin authorize`. Updates check
-this permission again before restarting Pipkin. Background reads never open
-permission prompts. On Linux, Pipkin can read the credential store only when it's
-already unlocked. Windows uses your user account's credential storage.
+### Upgrading from 2.2.1
 
-The provider apps manage their own sign-ins. If a session expires, open the
-provider's app to renew it. Pipkin does not use refresh tokens or refresh, replace,
-save or delete provider credentials.
+Pipkin no longer reads cookie databases, decrypts app credentials or requests
+Keychain access. An older updater can still print its previous Keychain
+instructions during the upgrade. No authorization step is needed for the
+new helper. Run `pipkin integrations codex` to enable Codex task detection.
+Provider account references and task IDs may change once during migration.
+
+## Allowances and freshness
+
+Pipkin starts short-lived CLI processes in your home directory with a limited
+environment. It omits API keys from the invoking shell and discards stderr.
+The CLIs manage credentials, may contact their providers, and can return
+cached results. Pipkin checks the CLI identity before and after a read.
+A sign-out or confirmed identity change clears the previous balance.
+
+- **Codex** uses App Server over standard input and output. Pipkin calls
+  `account/read` and `account/rateLimits/read` to get the plan, windows,
+  model limits, credits and available reset count where reported.
+- **Claude Code** uses the experimental `get_usage` control request in safe
+  mode with tools and session persistence disabled. No model prompt is sent.
+  Pipkin requires a 2.1 build at or above 2.1.358 and requests
+  `skip_behaviors` to avoid history analysis. Other release lines need
+  verification before use.
+- **Claude reading time** comes from the reported breakdown when available.
+  If missing on Pro or Max, Pipkin reads up to 2 MiB from `~/.claude.json`
+  or `$CLAUDE_CONFIG_DIR/.claude.json` in memory. This mixed configuration
+  file can include unrelated settings. Pipkin extracts only account fields
+  and cached usage. It accepts the timestamp only when account UUIDs,
+  email, organization, normalized limits and extra usage match. The reading
+  otherwise has unknown age.
+- **Claude banked resets** come from one matching Claude Desktop usage
+  cache entry on personal Pro and Max plans. Pipkin verifies its key and
+  response date, and filters expired, spent, paused and future grants.
+  Opening **Settings → Usage** in Desktop refreshed this cache in Mac tests.
+  Automatic refresh with Settings closed is unconfirmed. A reset used
+  elsewhere may still appear. `pipkin usage` shows the balance's own age.
+  The display receives the total with a separate timestamp. A missing or
+  unreadable entry leaves the balance unknown.
+
+The helper checks again roughly four minutes after a success. Optional
+signals can bring that forward to once per minute per provider during work.
+An earlier request must finish first. The CLI protocols and cache formats can
+change. The [output reference](output.md) explains unavailable data and retries.
 
 ## Data handling
 
-Subscription requests go directly to the relevant provider over HTTPS.
-Credentials are read in memory, sent only to their provider, and never included
-in Pipkin's files, terminal output, or display packets. Requests do not forward
-credentials through redirects. The CLI sends no analytics, activity pings or crash
-reports, and there is no Pipkin server receiving credentials or usage data.
+The provider CLIs handle subscription traffic. Pipkin sends no telemetry.
+There is no Pipkin server receiving usage, conversation text or credentials.
 
 Installation and `pipkin update` download CLI releases from GitHub.
 `pipkin update` also checks GitHub for newer display firmware, using the
@@ -66,23 +89,48 @@ settings.
 
 ## Tasks
 
-On macOS and Windows, Pipkin reads task status from the Claude and Codex
-desktop apps: Claude Code's local session list and status files, read every 2
-seconds, and the Codex app's local connection, which the helper keeps open while
-the computer is awake so changes arrive as they happen. Codex sends whole
-conversations and their updates over that connection. Pipkin keeps only each
-task's ID, update time and status, and discards the rest in memory. Prompts, titles and conversation text are never saved, shown or sent,
-and Pipkin doesn't scan transcript files.
+The helper reads local activity about every two seconds while awake. Counts
+can include terminal and local desktop sessions together. Task status is
+independent of quota identity. Remote sessions, Claude Chat and Cowork are
+outside the tested coverage. A missing task never proves a job finished.
 
-Task detection doesn't use your sign-ins, contact the providers, install
-anything, or start, change or answer chats. It only trusts apps running as you.
-Claude Chat, Cowork, remote work (cloud, SSH or WSL) and Linux aren't covered.
-The apps' private formats can change, so some tasks may be missed. See
-[tasks](output.md#tasks) for the JSON format.
+- **Claude Code** uses `claude agents --json`. Pipkin counts interactive
+  sessions once, excludes its own usage checks and skips ambiguous process
+  IDs. An idle engine can still have an unanswered message on screen.
+- **Codex** needs local hooks. App Server has no inventory of the other app's
+  open chats. Pipkin observes model requests, permission requests, stops,
+  interruptions and session ends. A model retry can follow an error, so the
+  helper can't reliably label a task blocked. A silent task drops out after
+  five minutes. On macOS, pre-wake events are ignored.
+- **Question cards** require the optional Question hooks. They cover
+  structured tool calls and replies. A plain-text question has no reliable
+  signal. Skipping a card or typing a separate message may leave the marker
+  pending until the turn ends or the observation expires.
 
-Over USB, Pipkin sends the display only each app's coverage, when its tasks were
-checked, and how many are working, waiting for you or blocked. Task IDs, update
-times and idle or unknown tasks stay on your computer.
+### Optional integrations
+
+Use the default provider profiles. Installation and updates do not enable
+integrations automatically. These commands modify only the selected setup.
+
+| Command | Effect |
+| --- | --- |
+| `pipkin integrations status` | Inspect the configured hooks and mod. Check hook trust separately in Codex. |
+| `pipkin integrations codex` | Add five lifecycle hooks to `~/.codex/hooks.json`. |
+| `pipkin integrations questions` | After the five above, add `PreToolUse`, `PostToolUse` and `UserPromptSubmit`. |
+| `pipkin integrations claude` | Install a local mod in `~/.claude/skills/pipkin`. It writes a time signal when rate limits change. The verified CLI remains the source of allowances. |
+| `pipkin integrations remove` | Remove this installation's hooks and mod. Keep other handlers. |
+
+In **Codex Settings → Hooks**, review only the commands pointing at the
+installed Pipkin binary with `hook` or `question-hook` and your Pipkin home.
+Start new local sessions after setup or removal. Existing sessions can keep
+their previous settings. Run `pipkin tasks` during a turn to check detection.
+
+Hook payloads can contain private text. The optional Question hooks receive
+**every submitted prompt** in memory to recognize an answer envelope. Pipkin
+saves only hashed identifiers, status, timestamps and empty Question markers
+in its private `events` directory. It never decides permissions or sends a
+reply. It does not read transcripts. Over USB, task packets contain only
+coverage, time and counts. See [task JSON](output.md#tasks).
 
 ## Local files and controls
 
@@ -106,8 +154,9 @@ untouched and ask you to run `pipkin install`. On macOS and Linux, the installer
 prints any PATH command for you to paste; it never edits shell startup files.
 
 `pipkin stop` pauses automatic checks until you next log in to this computer or
-run `pipkin start`.
-`pipkin uninstall` removes the helper, automatic startup and Pipkin's folder,
+run `pipkin start`. Separately configured hooks can keep writing events
+while the helper is stopped. Use `pipkin integrations remove` to disable them.
+`pipkin uninstall` removes the integrations, helper, automatic startup and Pipkin's folder,
 leaving provider sign-ins intact. To avoid deleting the wrong thing, it refuses
 a folder that doesn't look like Pipkin's, contains other files or links, or is
 your home or current folder.
@@ -121,11 +170,3 @@ provider states, freshness and errors, and [what the display receives](output.md
 
 Pipkin supports macOS, Linux and Windows on AMD64 and ARM64. Automated tests run
 on all three operating systems.
-
-Locked or unsupported credential stores show as unavailable. On Linux, Pipkin
-supports an unlocked Secret Service store or Electron's basic storage, but not
-KWallet on its own. Codex's experimental encrypted storage and Electron's
-app-bound encryption aren't supported.
-
-Pipkin's Mac builds aren't signed with an Apple Developer ID yet, so the Keychain
-may ask for permission again after an update.

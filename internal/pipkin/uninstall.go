@@ -114,12 +114,18 @@ func validateRemovalContents(dir, shown string) error {
 			if rel == "." {
 				return nil
 			}
-			directory := name == "bin" || name == "cache" || name == "tools"
+			directory := name == "bin" || name == "cache" || name == "tools" || name == "events"
 			// 1.x saved board associations in boards.json; 2.x keeps no such file.
 			file := name == "config.json" || name == "config.lock" || name == "status.json" || name == "boards.json" ||
 				name == "helper.lock" || name == "helper.pid" || name == "helper.log" || name == "helper.log.1" || name == ".DS_Store" ||
 				strings.HasPrefix(name, "config.json.backup-") || strings.HasPrefix(name, ".pipkin-")
 			if directory != info.IsDir() || !directory && !file {
+				return unexpected
+			}
+		case "events":
+			temp, ok := strings.CutSuffix(name, ".tmp")
+			modTemp := ok && uuidPattern.MatchString(temp)
+			if info.IsDir() || !(modTemp || isEventFile(name) || name == "claude.json" || name == "integrations-claude" || name == "integrations-codex") {
 				return unexpected
 			}
 		case "bin":
@@ -191,11 +197,11 @@ func stageVerifiedInstallationRemoval(target removalTarget) (string, error) {
 }
 
 type uninstallDependencies struct {
-	goos                    string
-	target                  func() (removalTarget, error)
-	lock                    func() (io.Closer, error)
-	stop, startup, launcher func() error
-	remove                  func(removalTarget) error
+	goos                                  string
+	target                                func() (removalTarget, error)
+	lock                                  func() (io.Closer, error)
+	integrations, stop, startup, launcher func() error
+	remove                                func(removalTarget) error
 }
 
 func runUninstallCommand(out io.Writer, deps uninstallDependencies) error {
@@ -210,6 +216,11 @@ func runUninstallCommand(out io.Writer, deps uninstallDependencies) error {
 	defer lock.Close()
 	if err := target.recheck(); err != nil {
 		return err
+	}
+	if target.info != nil && deps.integrations != nil {
+		if err := deps.integrations(); err != nil {
+			return fmt.Errorf("Pipkin could not remove its integrations: %w", err)
+		}
 	}
 	for _, action := range []func() error{deps.stop, deps.startup, deps.launcher} {
 		if err := action(); err != nil {

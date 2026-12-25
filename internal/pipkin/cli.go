@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 )
@@ -28,8 +27,16 @@ type cliCommand struct {
 }
 
 func Run(buildVersion, licenseText, thirdPartyNotices string) {
+	// Hooks run on the provider's critical path. Be silent and fail open
+	// even if the user moved Pipkin or has already removed the integration.
+	if len(os.Args) > 1 && (os.Args[1] == "hook" || os.Args[1] == "question-hook") {
+		if len(os.Args) == 4 && startupHome(os.Args[2:]) == nil {
+			runEventHook(eventDir(), os.Stdin, os.Args[1] == "question-hook")
+		}
+		return
+	}
 	version = buildVersion
-	commands := cliCommands(buildVersion, licenseText, thirdPartyNotices, runtime.GOOS, os.Stdout)
+	commands := cliCommands(buildVersion, licenseText, thirdPartyNotices, os.Stdout)
 	code, err := dispatch(os.Args[1:], buildVersion, commands, os.Stdout)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "pipkin: %v\n", err)
@@ -39,12 +46,8 @@ func Run(buildVersion, licenseText, thirdPartyNotices string) {
 	}
 }
 
-func cliCommands(buildVersion, licenseText, notices, goos string, output io.Writer) []cliCommand {
+func cliCommands(buildVersion, licenseText, notices string, output io.Writer) []cliCommand {
 	plain := func(run func() error) func([]string) error { return func([]string) error { return run() } }
-	authorize := ""
-	if goos == "darwin" {
-		authorize = "Ask macOS again for access to Claude's sign-in"
-	}
 	printVersion := func([]string) error {
 		_, err := fmt.Fprintln(output, buildVersion)
 		return err
@@ -68,7 +71,15 @@ func cliCommands(buildVersion, licenseText, notices, goos string, output io.Writ
 		{name: "start", syntax: "pipkin start", summary: "Start Pipkin again after 'pipkin stop'", run: plain(startCommand)},
 		{name: "stop", syntax: "pipkin stop", summary: "Pause Pipkin until you next log in to this computer", details: stopHelp, run: plain(stopCommand)},
 		{name: "install", syntax: "pipkin install", summary: "Install or repair Pipkin on this computer", details: installHelp, run: plain(installCommand)},
-		{name: "authorize", syntax: "pipkin authorize", summary: authorize, details: authorizeHelp, run: plain(authorizeCommand)},
+		{name: "integrations", syntax: "pipkin integrations status|codex|questions|claude|remove", summary: "Manage optional task and usage updates", details: integrationsHelp, parse: parseIntegrations, run: func(args []string) error { return integrationsCommand(args, output) }},
+		{name: "authorize", syntax: "pipkin authorize", run: func([]string) error {
+			// The v2.2.1 updater invokes this on its installed replacement.
+			if os.Getenv("PIPKIN_AUTHORIZE_NESTED") == "1" {
+				return nil
+			}
+			_, err := fmt.Fprintln(output, "Pipkin now uses the signed-in Codex and Claude Code CLIs. Run 'pipkin help usage'.")
+			return err
+		}},
 		{name: "version", syntax: "pipkin version", summary: "Show Pipkin's version", run: printVersion, standalone: true},
 		{name: "--version", syntax: "pipkin --version", run: printVersion, standalone: true},
 		{name: "-v", syntax: "pipkin -v", run: printVersion, standalone: true},

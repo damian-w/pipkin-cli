@@ -17,8 +17,6 @@ import (
 	"unicode/utf8"
 )
 
-const authorizePromptNotice = "If macOS asks for your Mac login password to read Claude's sign-in, enter it and choose Always Allow."
-
 type installCommandDeps struct {
 	buildVersion, goos string
 	lock               func() (io.Closer, error)
@@ -28,7 +26,6 @@ type installCommandDeps struct {
 	actions            installationActions
 	activate           func(*stagedBinaries, installationActions) error
 	configure, undo    func() error
-	authorize          func(io.Writer, io.Writer)
 	hint               func(...string) string
 	pathFix            string
 	permissionHint     func() string
@@ -42,7 +39,6 @@ type updateCommandDeps struct {
 	config       func() (Config, error)
 	actions      installationActions
 	activate     func(*stagedBinaries, installationActions) error
-	authorize    func(io.Writer, io.Writer)
 	advisory     func(io.Writer)
 }
 
@@ -106,8 +102,6 @@ func runInstallCommand(out io.Writer, deps installCommandDeps) error {
 		}
 		return nil
 	}
-	var authorization bytes.Buffer
-	actions.authorize = func() { deps.authorize(out, &authorization) }
 	if err := deps.activate(staged, actions); err != nil {
 		return installationConfigError(commandPhaseError{message: "Couldn't finish installing Pipkin.", cause: err}, backup)
 	}
@@ -116,8 +110,9 @@ func runInstallCommand(out io.Writer, deps installCommandDeps) error {
 	if backup != "" {
 		lines.printf("Pipkin's settings were damaged, so they were reset. The old file is at %s.\n", terminalText(backup))
 	}
-	lines.printf("%s", authorization.String())
 	lines.printf("\nNext: %s\n", deps.hint("status"))
+	lines.printf("Sign in with 'codex login' or 'claude auth login' as needed.\n")
+	lines.printf("For optional hooks, run %s.\n", deps.hint("help", "integrations"))
 	if deps.pathFix != "" {
 		lines.printf("To use 'pipkin' in this terminal (zsh or bash), paste:\n  %s\n", deps.pathFix)
 	} else if deps.goos == "windows" {
@@ -173,14 +168,12 @@ func runUpdateCommand(out io.Writer, deps updateCommandDeps) error {
 	if _, err := deps.config(); err != nil {
 		return commandPhaseError{message: "Pipkin's settings couldn't be read.", cause: err}
 	}
-	var authorization bytes.Buffer
-	actions := deps.actions
-	actions.authorize = func() { deps.authorize(out, &authorization) }
-	if err := deps.activate(staged, actions); err != nil {
+	if err := deps.activate(staged, deps.actions); err != nil {
 		return commandPhaseError{message: "Couldn't finish updating Pipkin.", cause: err}
 	}
 	lines := lineOutput{w: out}
-	lines.printf("Pipkin %s is updated and running.\n%s", strings.TrimPrefix(tag, "v"), authorization.String())
+	lines.printf("Pipkin %s is updated and running.\n", strings.TrimPrefix(tag, "v"))
+	lines.printf("Pipkin uses the signed-in CLIs. Run 'pipkin help integrations' for task setup.\n")
 	if lines.err != nil {
 		return lines.err
 	}

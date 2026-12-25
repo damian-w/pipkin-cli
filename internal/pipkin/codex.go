@@ -1,116 +1,133 @@
 package pipkin
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
-	"net/http"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
-const codexUsageURL = "https://chatgpt.com/backend-api/wham/usage"
-
-func fetchCodexUsage(ctx context.Context, salt string) (*Reading, error) {
-	auth, err := loadCodexAuth(ctx)
-	if err != nil {
-		return nil, err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, codexUsageURL, nil)
-	if err != nil {
-		return nil, errors.New("could not prepare Codex usage request")
-	}
-	req.Header.Set("Authorization", "Bearer "+auth.AccessToken)
-	req.Header.Set("User-Agent", "Pipkin/"+version)
-	if auth.AccountID != "" {
-		req.Header.Set("ChatGPT-Account-Id", auth.AccountID)
-	}
-	data, err := requestUsage(req, "Codex", map[int]error{
-		http.StatusUnauthorized: signedOutError("Sign-in expired. Open Codex to sign in again."),
-	})
-	if err != nil {
-		return nil, err
-	}
-	reading, err := parseCodexUsage(data, auth.AccountID, salt, time.Now().Unix())
-	if reading != nil {
-		reading.Source = auth.Source
-	}
-	return reading, err
-}
-
-type codexUsageWindow struct {
-	UsedPercent        *float64 `json:"used_percent"`
-	LimitWindowSeconds int64    `json:"limit_window_seconds"`
-	ResetAt            float64  `json:"reset_at"`
-	ResetAfterSeconds  *int64   `json:"reset_after_seconds"`
-}
-
-type codexUsageLimits struct {
-	Primary   *codexUsageWindow `json:"primary_window"`
-	Secondary *codexUsageWindow `json:"secondary_window"`
-}
-
-func (window *codexUsageWindow) valid() bool {
-	return window != nil && window.UsedPercent != nil &&
-		!math.IsNaN(*window.UsedPercent) && !math.IsInf(*window.UsedPercent, 0) &&
-		window.LimitWindowSeconds >= 0 && window.LimitWindowSeconds <= 366*86400
-}
-
-func parseCodexUsage(data []byte, account, salt string, observed int64) (*Reading, error) {
-	var payload struct {
-		AccountID string           `json:"account_id"`
-		PlanType  string           `json:"plan_type"`
-		RateLimit codexUsageLimits `json:"rate_limit"`
-		Credits   *struct {
-			HasCredits *bool           `json:"has_credits"`
-			Unlimited  bool            `json:"unlimited"`
-			Balance    json.RawMessage `json:"balance"`
-		} `json:"credits"`
-		ResetCredits *struct {
-			AvailableCount *int64 `json:"available_count"`
-		} `json:"rate_limit_reset_credits"`
-		Additional []struct {
-			Name      string           `json:"limit_name"`
-			Feature   string           `json:"metered_feature"`
-			RateLimit codexUsageLimits `json:"rate_limit"`
-		} `json:"additional_rate_limits"`
-	}
-	if json.Unmarshal(data, &payload) != nil {
-		return nil, errors.New("Codex usage response was not valid JSON")
-	}
-	r := &Reading{Account: "codex", Observed: observed, Plan: payload.PlanType, ReportsBanked: true}
-	r.Session, r.Weekly = codexUsageWindows(payload.RateLimit, observed)
-	// Only a valid weekly-only response confirms there is no session cap.
-	r.SessionNoCap = r.Session == nil && r.Weekly != nil &&
-		codexWeeklyOrAbsent(payload.RateLimit.Primary) && codexWeeklyOrAbsent(payload.RateLimit.Secondary)
-	if payload.AccountID != "" {
-		account = payload.AccountID
-	}
-	if account != "" {
-		r.Account = accountDigest("c", salt, account)
-	}
-	if credits := payload.Credits; credits != nil {
-		r.Credits = &Credits{HasCredits: credits.HasCredits, Unlimited: credits.Unlimited,
-			Balance: codexCreditBalance(credits.Balance)}
-		if r.Credits.Balance == nil && credits.HasCredits != nil && !*credits.HasCredits && !credits.Unlimited {
-			zero := 0.0
-			r.Credits.Balance = &zero
+// The server may interleave notifications. Never echo error bodies or raw IDs.
+func receive(lines *bufio.Scanner, id int, dst any) error {
+	for lines.Scan() {
+		var msg struct {
+			ID     json.RawMessage
+			Result json.RawMessage
 		}
-	}
-	if credits := payload.ResetCredits; credits != nil && credits.AvailableCount != nil && *credits.AvailableCount >= 0 {
-		r.Banked = credits.AvailableCount
-	}
-	for _, extra := range payload.Additional {
-		name := extra.Feature
-		if name == "" {
-			name = extra.Name
+		if json.Unmarshal(lines.Bytes(), &msg) != nil {
+			break
 		}
-		if name == "" {
+		if string(msg.ID) != strconv.Itoa(id) {
 			continue
 		}
-		session, weekly := codexUsageWindows(extra.RateLimit, observed)
+		if len(msg.Result) > 0 && string(msg.Result) != "null" && (dst == nil || json.Unmarshal(msg.Result, dst) == nil) {
+			return nil
+		}
+		break
+	}
+	return errors.New("Codex RPC failed or timed out")
+}
+
+func fetchCodexUsage(ctx context.Context, salt string) (*Reading, error) {
+	send, lines, closeClient, err := startClient(ctx, "codex", "app-server", "--listen", "stdio://")
+	if err != nil {
+		return nil, err
+	}
+	defer closeClient()
+	call := func(id int, method string, params, dst any) error {
+		if send.Encode(map[string]any{"id": id, "method": method, "params": params}) != nil || receive(lines, id, dst) != nil {
+			return fmt.Errorf("%s failed or timed out (check codex login status and CLI version)", method)
+		}
+		return nil
+	}
+	init := map[string]any{"clientInfo": map[string]string{"name": "pipkin", "title": "Pipkin", "version": version}}
+	if err = call(1, "initialize", init, nil); err != nil {
+		return nil, err
+	}
+	if err = send.Encode(map[string]string{"method": "initialized"}); err != nil {
+		return nil, err
+	}
+	return codexReport(call, salt)
+}
+
+func codexReport(call codexCall, salt string) (*Reading, error) {
+	before, err := codexLogin(call, 2)
+	if err != nil {
+		return nil, err
+	}
+	var result codexLimits
+	if err = call(3, "account/rateLimits/read", nil, &result); err != nil {
+		return nil, err
+	}
+	after, err := codexLogin(call, 4)
+	if err != nil {
+		return nil, err
+	}
+	if err := before.verify(after); err != nil {
+		return nil, err
+	}
+	r := result.reading(time.Now().Unix())
+	if r.Session == nil && r.Weekly == nil && r.Credits == nil && len(r.Models) == 0 && r.Banked == nil {
+		return nil, errors.New("Codex did not report usage limits or credits")
+	}
+	r.Account = before.digest("c", salt)
+	return r, nil
+}
+
+type codexWindow struct {
+	Used    *float64 `json:"usedPercent"`
+	Minutes int64    `json:"windowDurationMins"`
+	Reset   int64    `json:"resetsAt"`
+}
+
+type codexBucket struct {
+	Primary, Secondary *codexWindow
+	PlanType           string
+	Credits            *struct {
+		Balance    json.RawMessage
+		Unlimited  bool
+		HasCredits *bool
+	}
+}
+
+type codexLimits struct {
+	RateLimits            codexBucket
+	RateLimitsByLimitID   map[string]codexBucket
+	RateLimitResetCredits *struct{ AvailableCount *int64 }
+}
+
+func (l codexLimits) reading(observed int64) *Reading {
+	// Prefer the keyed bucket. The legacy rateLimits often duplicates it.
+	main, ok := l.RateLimitsByLimitID["codex"]
+	if !ok {
+		main = l.RateLimits
+	}
+	r := &Reading{Source: "codex-app-server", Observed: observed, Plan: main.PlanType, ReportsBanked: true}
+	r.Session, r.Weekly, r.SessionNoCap = main.windows()
+	if c := main.Credits; c != nil {
+		balance := codexCreditBalance(c.Balance)
+		if balance != nil || c.HasCredits != nil || c.Unlimited {
+			r.Credits = &Credits{HasCredits: c.HasCredits, Unlimited: c.Unlimited, Balance: balance}
+			if balance == nil && !c.Unlimited && c.HasCredits != nil && !*c.HasCredits {
+				r.Credits.Balance = new(float64)
+			}
+		}
+	}
+	if g := l.RateLimitResetCredits; g != nil && g.AvailableCount != nil && *g.AvailableCount >= 0 {
+		// The list of individual credits may be incomplete.
+		r.Banked = g.AvailableCount
+	}
+	for name, b := range l.RateLimitsByLimitID {
+		if name == "codex" || !validModelName(name) {
+			continue
+		}
+		session, weekly, _ := b.windows()
 		if r.Models == nil && (session != nil || weekly != nil) {
 			r.Models = make(map[string]*Window)
 		}
@@ -121,33 +138,36 @@ func parseCodexUsage(data []byte, account, salt string, observed int64) (*Readin
 			r.Models[name+"_weekly"] = weekly
 		}
 	}
-	if r.Session == nil && r.Weekly == nil && r.Credits == nil && len(r.Models) == 0 && r.Banked == nil {
-		return nil, errors.New("Codex did not report usage limits or credits")
-	}
-	return r, nil
+	return r
 }
 
-func codexUsageWindows(limits codexUsageLimits, observed int64) (session, weekly *Window) {
-	for index, item := range []*codexUsageWindow{limits.Primary, limits.Secondary} {
-		if !item.valid() {
+func (b codexBucket) windows() (session, weekly *Window, noCap bool) {
+	onlyWeekly := true
+	for i, w := range []*codexWindow{b.Primary, b.Secondary} {
+		if w == nil {
 			continue
 		}
-		window := &Window{Used: usedTenths(*item.UsedPercent), Reset: validEpoch(item.ResetAt), Seconds: item.LimitWindowSeconds}
-		if window.Reset == 0 && item.ResetAfterSeconds != nil && *item.ResetAfterSeconds >= 0 && *item.ResetAfterSeconds < lastEpoch-observed {
-			window.Reset = validEpoch(float64(observed + *item.ResetAfterSeconds))
+		if w.Used == nil || *w.Used < 0 || *w.Used > 100 || w.Minutes < 0 || w.Minutes > 366*24*60 {
+			onlyWeekly = false
+			continue
 		}
-		isWeekly := window.Seconds >= 6*86400 || (window.Seconds == 0 && index == 1)
-		if isWeekly && weekly == nil {
-			weekly = window
-		} else if !isWeekly && session == nil {
+		// Missing durations fall back to position but cannot confirm a weekly-only plan.
+		isWeekly := w.Minutes >= 6*24*60
+		onlyWeekly = onlyWeekly && isWeekly
+		window := &Window{Used: usedTenths(*w.Used), Reset: validEpoch(float64(w.Reset)), Seconds: w.Minutes * 60}
+		if isWeekly || w.Minutes == 0 && i == 1 {
+			if weekly == nil {
+				weekly = window
+			}
+		} else if session == nil {
 			session = window
 		}
 	}
-	return session, weekly
+	return session, weekly, onlyWeekly && weekly != nil
 }
 
-func codexWeeklyOrAbsent(window *codexUsageWindow) bool {
-	return window == nil || window.valid() && window.LimitWindowSeconds >= 6*86400
+func validModelName(name string) bool {
+	return len(name) > 0 && len(name) <= 80 && strings.IndexFunc(name, unicode.IsControl) < 0
 }
 
 func codexCreditBalance(raw json.RawMessage) *float64 {

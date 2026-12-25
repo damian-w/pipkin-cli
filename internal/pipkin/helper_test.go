@@ -225,18 +225,18 @@ func TestTaskFieldsSendCountsOnly(t *testing.T) {
 	}
 }
 
-func TestOfflineFailureRetriesSoon(t *testing.T) {
+func TestTimeoutRetriesSoon(t *testing.T) {
 	h, _ := testHelper()
 	h.pending = map[string]bool{"claude": true}
 	h.results = make(chan providerResult, 2)
 	now := h.now()
-	h.results <- providerResult{provider: "codex", err: offlineError{"Codex usage request failed; check your connection"}}
+	h.results <- providerResult{provider: "codex", err: timeoutError{"Codex usage request failed; check your connection"}}
 	h.pollProviders(context.Background(), now)
-	if got := h.due["codex"].Sub(now); got != offlineRetry {
-		t.Fatalf("offline failure retries after %v, want %v", got, offlineRetry)
+	if got := h.due["codex"].Sub(now); got != timeoutRetry {
+		t.Fatalf("timeout retries after %v, want %v", got, timeoutRetry)
 	}
 	h.pending["codex"] = true
-	h.results <- providerResult{provider: "codex", err: errors.New("Codex usage returned HTTP 500")}
+	h.results <- providerResult{provider: "codex", err: errors.New("Codex App Server failed")}
 	h.pollProviders(context.Background(), now)
 	if got := h.due["codex"].Sub(now); got != 15*time.Minute {
 		t.Fatalf("provider failure retries after %v, want 15m", got)
@@ -269,7 +269,7 @@ func TestRebaseRequiresFreshCollectionIncludingLateResults(t *testing.T) {
 	h.results <- providerResult{provider: "codex", reading: fresh, generation: h.generation}
 	h.pollProviders(cancelledContext(), h.now())
 	h.flush()
-	if got := (*lines)[len(*lines)-1]; !strings.Contains(got, "observed=1800000000") || !strings.Contains(got, "clock_epoch=1") {
+	if got := strings.Join(*lines, ""); !strings.Contains(got, "observed=1800000000") || !strings.Contains(got, "clock_epoch=1") {
 		t.Fatalf("fresh quota was not sent in the current epoch: %s", got)
 	}
 	if !h.due["codex"].Equal(h.now().Add(4 * time.Minute)) {
@@ -315,11 +315,11 @@ func TestOffsetChangeAndShortClockRollback(t *testing.T) {
 	}
 }
 
-func TestWakeRespectsServerCooldownAndWorkersCaptureInputs(t *testing.T) {
+func TestWakeRetriesFailedProbeAndWorkersCaptureInputs(t *testing.T) {
 	h, _ := testHelper()
 	now := h.now()
 	h.pending["claude"] = true
-	h.results <- providerResult{provider: "codex", err: &usageRetryError{message: "HTTP 429", RetryAt: now.Add(time.Hour)}}
+	h.results <- providerResult{provider: "codex", err: errors.New("probe failed")}
 	h.pollProviders(cancelledContext(), now)
 	h.refreshProviders(now)
 	calls := make(chan string, 1)
@@ -329,10 +329,6 @@ func TestWakeRespectsServerCooldownAndWorkersCaptureInputs(t *testing.T) {
 		return providerResult{provider: "codex", reading: &Reading{Account: "c123", Observed: testNow}}
 	}
 	h.pollProviders(context.Background(), now)
-	if h.pending["codex"] {
-		t.Fatal("wake must not launch collection during a server cooldown")
-	}
-	h.pollProviders(context.Background(), now.Add(time.Hour))
 	h.config.Salt = "after"
 	select {
 	case salt := <-calls:
@@ -340,7 +336,7 @@ func TestWakeRespectsServerCooldownAndWorkersCaptureInputs(t *testing.T) {
 			t.Fatalf("worker used mutable configuration: %q", salt)
 		}
 	case <-time.After(time.Second):
-		t.Fatal("collection did not resume after the server cooldown")
+		t.Fatal("collection did not resume after wake")
 	}
 }
 
@@ -565,5 +561,81 @@ func TestStatusDiscoveryCancellationKeepsLastObservation(t *testing.T) {
 		} else if h.device["error"] == "" {
 			t.Fatal("cancelled discovery erased an observation without checking candidates")
 		}
+	}
+}
+
+func TestUsageHintsCoalesceAndRespectFailures(t *testing.T) {
+	isolate(t)
+	if err := ensureEventDir(); err != nil {
+		t.Fatal(err)
+	}
+	h, _ := testHelper()
+	now := h.now()
+	for _, p := range providers {
+		h.apps[p] = "available"
+		h.due[p] = now.Add(4 * time.Minute)
+		h.lastProbe[p] = now
+		path := filepath.Join(eventDir(), p+".json")
+		if err := os.WriteFile(path, []byte("ignored"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			at, check int
+			want      bool
+		}{
+			{-1, 61, false}, {0, 61, false}, {1, 59, false}, {1, 60, true}, {70, 60, false}, {65, 70, true},
+		} {
+			at := now.Add(time.Duration(tc.at) * time.Second)
+			if err := os.Chtimes(path, at, at); err != nil {
+				t.Fatal(err)
+			}
+			if got := h.usageDue(p, now.Add(time.Duration(tc.check)*time.Second)); got != tc.want {
+				t.Fatalf("%s hint %+v: got %t", p, tc, got)
+			}
+		}
+		next := now.Add(70 * time.Second)
+		h.pending[p] = true
+		if h.usageDue(p, next) {
+			t.Fatal("overlapped collection")
+		}
+		h.pending[p] = false
+		h.apps[p] = "unavailable"
+		if h.usageDue(p, next) {
+			t.Fatal("bypassed error backoff")
+		}
+		h.apps[p] = "available"
+		h.lastProbe[p] = next
+		if h.usageDue(p, next.Add(time.Minute)) || !h.usageDue(p, h.due[p]) {
+			t.Fatal("replayed hint or lost fallback")
+		}
+	}
+}
+
+func TestIndependentResetFreshnessAndAccountChanges(t *testing.T) {
+	h, lines := testHelper()
+	h.apps["claude"] = "available"
+	r := &Reading{Account: "a111", Observed: testNow, ReportsBanked: true, BankedObserved: testNow - 3600, Banked: new(int64(2)), Session: &Window{Used: 37}}
+	h.readings["claude"] = r
+	h.flush()
+	h.flush()
+	if len(*lines) != 4 || !strings.Contains((*lines)[0], "mode=full account=a111 observed=null") ||
+		!strings.Contains((*lines)[1], "mode=patch account=a111 observed=1800000000 session=metered") || strings.Contains((*lines)[1], "banked") ||
+		!strings.Contains((*lines)[2], "mode=patch account=a111 observed=1799996400 banked=2") || !strings.Contains((*lines)[3], "kind=app") {
+		t.Fatalf("bad initial packets: %q", *lines)
+	}
+	*lines = nil
+	r.Observed++
+	r.Session = nil
+	h.flush()
+	if len(*lines) != 1 || !strings.Contains((*lines)[0], "session=null weekly=null") {
+		t.Fatalf("missing window clear or re-dated reset: %q", *lines)
+	}
+	*lines = nil
+	r.Account = "a222"
+	r.Observed, r.BankedObserved, r.Banked = 0, 0, nil
+	r.Weekly = &Window{Used: 30}
+	h.flush()
+	if len(*lines) != 4 || !strings.Contains((*lines)[0], "mode=full account=a222 observed=null weekly=metered") || !strings.Contains((*lines)[0], "banked=null") || !strings.Contains((*lines)[3], "state=available") {
+		t.Fatalf("undated account switch: %q", *lines)
 	}
 }

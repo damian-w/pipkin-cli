@@ -171,10 +171,18 @@ func initializeConfigSalt(config *Config) error {
 
 func logf(format string, args ...any) {
 	path := logPath()
-	if info, err := os.Stat(path); err == nil && info.Size() > maxLogBytes {
-		os.Rename(path, path+".1")
+	if info, err := os.Lstat(path); err == nil {
+		if !info.Mode().IsRegular() {
+			return
+		}
+		if info.Mode().Perm()&0077 != 0 && os.Chmod(path, 0600) != nil {
+			return
+		}
+		if info.Size() > maxLogBytes {
+			os.Rename(path, path+".1")
+		}
 	}
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return
 	}

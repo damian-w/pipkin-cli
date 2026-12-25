@@ -67,7 +67,7 @@ func TestOutputFreshnessSignInAndMissingReadings(t *testing.T) {
 	}{
 		{name: "fresh", state: "available", reading: &Reading{Observed: outputTestNow - 299, SessionNoCap: true}, want: []string{"No session cap", "Weekly   Unknown"}, absent: []string{"Last reading", "Last known"}},
 		{name: "five minute threshold", state: "available", reading: &Reading{Observed: outputTestNow - 300, SessionNoCap: true}, want: []string{"Last reading 5m ago"}},
-		{name: "future source time", state: "available", reading: &Reading{Observed: outputTestNow + 10, SessionNoCap: true}, absent: []string{"ago", "age unknown"}},
+		{name: "future source time", state: "available", reading: &Reading{Observed: outputTestNow + 10, SessionNoCap: true}, want: []string{"Reading age unknown"}, absent: []string{"ago"}},
 		{name: "recent retained", state: "unavailable", message: "Check your connection", reading: &Reading{Observed: outputTestNow - 60, SessionNoCap: true}, want: []string{"Last known reading", "! Check your connection"}, absent: []string{"1m ago"}},
 		{name: "old retained", state: "unavailable", reading: &Reading{Observed: outputTestNow - 47*60, SessionNoCap: true}, want: []string{"Last known reading (47m ago)"}},
 		{name: "retained unknown age", state: "unavailable", reading: &Reading{SessionNoCap: true}, want: []string{"Last known reading (age unknown)"}},
@@ -107,6 +107,7 @@ func TestOutputDetailsKeepZeroAndUnknownDistinct(t *testing.T) {
 		reading *Reading
 		want    []string
 	}{
+		{"independent reset age", &Reading{Observed: outputTestNow, Banked: new(int64(2)), BankedObserved: outputTestNow - 7200}, []string{"Banked resets  2", "Reset balance checked 2h ago"}},
 		{"reported zeros", &Reading{ReportsBanked: true, Banked: new(int64(0)), Credits: &Credits{Balance: new(0.0)}, ExtraUsage: &ExtraUsage{Enabled: true, Used: new(0.0), Limit: new(0.0), Currency: "USD"}}, []string{"Credits        0.00", "Extra usage    0.00 of 0.00 USD used", "Banked resets  0"}},
 		{"unknown amounts", &Reading{ReportsBanked: true, Credits: &Credits{}, ExtraUsage: &ExtraUsage{Enabled: true}}, []string{"Credits        Unknown", "Extra usage    On; spend unknown", "Banked resets  Unknown", "Session        Unknown", "Weekly         Unknown"}},
 		{"nonfinite amounts", &Reading{Credits: &Credits{Balance: new(math.NaN())}, ExtraUsage: &ExtraUsage{Enabled: true, Used: new(math.Inf(1)), Limit: new(25.0), Currency: "EUR"}}, []string{"Credits      Unknown", "Spend unknown; limit 25.00 EUR"}},

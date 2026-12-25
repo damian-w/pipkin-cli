@@ -241,43 +241,28 @@ func TestHelperTasksRenewOnStatusChangeAndEveryRefresh(t *testing.T) {
 	}
 }
 
-func TestHelperTasksPauseWhileAsleepAndWakeOnCodexChange(t *testing.T) {
+func TestHelperTasksPauseWhileAsleepAndResumeOnWake(t *testing.T) {
 	h, _ := testHelper()
 	h.collectTasks = func(context.Context) TaskSnapshot {
 		return TaskSnapshot{SchemaVersion: 1, ObservedAt: testNow, Providers: map[string]TaskProvider{"codex": {Coverage: "unavailable"}}}
-	}
-	var changed func()
-	closed := 0
-	h.startCodexWatch = func(_ context.Context, notify func()) *codexTaskWatch {
-		changed = notify
-		return &codexTaskWatch{cancel: func() { closed++ }}
 	}
 	now := h.now()
 	h.pollTasks(context.Background(), now)
 	<-h.taskWake // the finished read wakes the loop
 	h.pollTasks(context.Background(), now)
-	if h.codexWatch.Load() == nil || h.taskPending || !h.tasksCurrent {
-		t.Fatal("polling did not start a Codex watch and cache the read")
+	if h.taskPending || !h.tasksCurrent {
+		t.Fatal("polling did not cache the read")
 	}
-	changed()
-	select {
-	case <-h.taskWake:
-	default:
-		t.Fatal("a Codex change did not wake the helper loop")
-	}
-	h.pollTasks(context.Background(), now)
-	if !h.taskPending {
-		t.Fatal("a Codex change waited for the next poll")
-	}
-	result := <-h.taskResults
-	h.taskResults <- result
 	h.power.displaySleeping = true
-	h.pollTasks(context.Background(), now)
-	if h.codexWatch.Load() != nil || closed != 1 || h.tasksCurrent || h.tasks.Providers["codex"].Coverage != "unavailable" {
-		t.Fatal("task reads kept running while the display slept")
+	h.pollTasks(t.Context(), now)
+	h.pollTasks(t.Context(), now.Add(time.Minute))
+	if h.taskPending || h.tasksCurrent {
+		t.Fatal("task reads kept running while asleep")
 	}
-	h.pollTasks(context.Background(), now.Add(time.Minute))
-	if len(h.taskResults) != 1 || h.codexWatch.Load() != nil {
-		t.Fatal("a sleeping host started a task read")
+	h.power.displaySleeping = false
+	h.pollTasks(t.Context(), now)
+	if !h.taskPending {
+		t.Fatal("wake did not schedule another read")
 	}
+	<-h.taskWake
 }

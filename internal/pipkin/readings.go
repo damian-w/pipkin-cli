@@ -42,10 +42,17 @@ type Reading struct {
 	// SessionNoCap confirms the plan has no session window, rather than one not reported.
 	SessionNoCap bool `json:"session_no_cap,omitempty"`
 	// ReportsBanked distinguishes an unknown balance (sent as null) from a source without one.
-	ReportsBanked bool   `json:"reports_banked,omitempty"`
-	Banked        *int64 `json:"banked,omitempty"`
+	ReportsBanked  bool   `json:"reports_banked,omitempty"`
+	Banked         *int64 `json:"banked,omitempty"`
+	BankedObserved int64  `json:"banked_observed,omitempty"`
 	// ResetGrants is CLI/JSON detail; USB uses the combined Banked count.
 	ResetGrants []ResetGrant `json:"reset_grants,omitempty"`
+}
+
+func (reading *Reading) hasData() bool {
+	return reading != nil && (reading.SessionNoCap || reading.Session != nil || reading.Weekly != nil ||
+		len(reading.Models) > 0 || reading.Credits != nil || reading.ExtraUsage != nil ||
+		reading.ReportsBanked || reading.Banked != nil || len(reading.ResetGrants) > 0)
 }
 
 // accountDigest identifies an account to the display without revealing it.

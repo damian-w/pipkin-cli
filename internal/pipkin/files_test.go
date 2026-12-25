@@ -295,3 +295,31 @@ func TestInstallInitializationFailureLeavesOriginalConfigUnchanged(t *testing.T)
 		t.Fatal("failed initialization replaced the original settings")
 	}
 }
+
+func TestLogPrivacy(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix permissions")
+	}
+	t.Setenv("PIPKIN_HOME", t.TempDir())
+	path := logPath()
+	if err := os.WriteFile(path, make([]byte, maxLogBytes+1), 0644); err != nil {
+		t.Fatal(err)
+	}
+	logf("rotated")
+	for _, name := range []string{path, path + ".1"} {
+		info, err := os.Stat(name)
+		if err != nil || info.Mode().Perm()&0077 != 0 {
+			t.Fatal("log must be private")
+		}
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(path+".1", path); err != nil {
+		t.Fatal(err)
+	}
+	logf("no link writes")
+	if info, err := os.Stat(path + ".1"); err != nil || info.Size() != maxLogBytes+1 {
+		t.Fatal("wrote through a link")
+	}
+}

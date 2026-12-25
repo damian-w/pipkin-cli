@@ -14,8 +14,7 @@ import (
 
 const (
 	taskCollectionBudget = 5 * time.Second
-	// The helper reads Claude every taskPollEvery and watches Codex live. Unchanged
-	// statuses renew the cache and display every taskRefreshEvery.
+	// Unchanged statuses renew the cache and display every taskRefreshEvery.
 	taskPollEvery    = 2 * time.Second
 	taskRefreshEvery = 15 * time.Second
 	taskFreshFor     = 45 * time.Second // matches the display's task expiry

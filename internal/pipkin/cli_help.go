@@ -13,13 +13,14 @@ Running 'pipkin' on its own shows the same view.
 `
 
 const tasksHelp = `
-Reads tasks from the Claude and Codex desktop apps on macOS and Windows.
-Pipkin may not see every task.
+Reads local CLI and desktop activity. Codex needs hooks. Run
+'pipkin help integrations' to set them up. Coverage is partial.
 
   --json  Print each task's status as JSON
 `
 
 const usageHelp = `
+Sign in with 'codex login' and 'claude auth login' for the providers you use.
 Includes model limits, credits and extra usage when available.
 
   --json  Print every allowance field as JSON
@@ -30,16 +31,13 @@ The display stops updating. Run 'pipkin start' to resume sooner.
 `
 
 const uninstallHelp = `
-Also removes Pipkin's settings and logs. Your Claude and Codex
-sign-ins are kept.
+Removes Pipkin's integrations, settings and logs. Keeps your CLI sign-ins.
 `
 
 const installHelp = `
 Installs Pipkin and starts it each time you log in. Run it again to repair
-Pipkin; your settings and sign-ins are kept.
-
-On a Mac, if a Keychain prompt appears, enter your Mac login password and
-choose Always Allow.
+Pipkin. Sign in with 'codex login' and 'claude auth login' as needed.
+For optional updates, run 'pipkin help integrations'.
 `
 
 const updateHelp = `
@@ -47,9 +45,16 @@ Your settings and sign-ins are kept. If newer display firmware is available,
 run 'pipkin flash' to install it.
 `
 
-const authorizeHelp = `
-When the Keychain prompt appears, enter your Mac login password and choose
-Always Allow. Pipkin restarts afterwards if it's running.
+const integrationsHelp = `
+  status     Inspect the integration setup without changing it
+  codex      Register five Codex hooks for local task activity
+  questions  Add three hooks for Question cards after setting up codex
+  claude     Install a Claude Code mod to signal allowance refreshes
+  remove     Remove Pipkin's hooks and mod
+
+Review new hooks in Codex, then start a new local session. The optional
+questions hooks pass every submitted prompt through Pipkin in memory.
+Pipkin saves no prompt or answer text. Claude task counts need no mod.
 `
 
 const flashHelp = `

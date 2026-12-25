@@ -8,9 +8,9 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -20,7 +20,7 @@ const (
 	heartbeatEvery  = 30 * time.Second
 	identifyEvery   = 60 * time.Second
 	discoverEvery   = 10 * time.Second
-	offlineRetry    = 30 * time.Second
+	timeoutRetry    = 30 * time.Second
 	clockTolerance  = 120
 	rebaseThreshold = 300
 )
@@ -67,7 +67,6 @@ type Helper struct {
 	identifyPending  bool
 	identifySequence uint64
 	due              map[string]time.Time
-	cooldown         map[string]time.Time
 	lastStatus       []byte
 	power            hostPower
 	powerEvents      <-chan powerEvent
@@ -79,11 +78,8 @@ type Helper struct {
 	taskCancel       context.CancelFunc
 	taskResults      chan taskCollectionResult
 	collectTasks     func(context.Context) TaskSnapshot
-	// A live Codex watch runs while the host is awake; its changes wake the loop.
-	codexWatch      atomic.Pointer[codexTaskWatch]
-	codexChanged    atomic.Bool
-	taskWake        chan struct{}
-	startCodexWatch func(context.Context, func()) *codexTaskWatch
+	taskWake         chan struct{}
+	lastProbe        map[string]time.Time
 }
 
 func newHelper() (*Helper, error) {
@@ -93,8 +89,7 @@ func newHelper() (*Helper, error) {
 	}
 	h := helperState(config)
 	h.write, h.collect, h.monitor = h.writeSerial, collectProvider, startPowerMonitor
-	h.collectTasks = h.collectLiveTasks
-	h.startCodexWatch = startLiveCodexTasks
+	h.collectTasks = collectTaskSnapshot
 	return h, nil
 }
 
@@ -102,7 +97,7 @@ func newHelper() (*Helper, error) {
 func helperState(config Config) *Helper {
 	return &Helper{config: config, ctx: context.Background(), now: time.Now, device: map[string]string{},
 		readings: map[string]*Reading{}, apps: map[string]string{}, sent: map[string]string{},
-		due: map[string]time.Time{}, cooldown: map[string]time.Time{}, observedGeneration: map[string]uint64{},
+		due: map[string]time.Time{}, lastProbe: map[string]time.Time{}, observedGeneration: map[string]uint64{},
 		providerErrors: map[string]string{}, pending: map[string]bool{}, results: make(chan providerResult, len(providers)),
 		taskResults: make(chan taskCollectionResult, 1), taskWake: make(chan struct{}, 1)}
 }
@@ -284,18 +279,21 @@ func (h *Helper) syncClock(deviceUnix string) bool {
 
 func (h *Helper) flush() {
 	for _, provider := range providers {
-		if app := h.apps[provider]; app != "" && h.sent[provider+"_app"] != app {
+		app := h.apps[provider]
+		reading := h.readings[provider]
+		current := h.observedGeneration[provider] == h.generation
+		if app == "available" && !current {
+			continue
+		}
+		if current && app != "signed_out" && reading.hasData() && !h.sendReading(provider, reading) {
+			return
+		}
+		// A full snapshot for a different account resets the device's app state.
+		if app != "" && h.sent[provider+"_app"] != app {
 			if !h.send(fmt.Sprintf("kind=app provider=%s state=%s", provider, app)) {
 				return
 			}
 			h.sent[provider+"_app"] = app
-		}
-		reading := h.readings[provider]
-		if reading == nil || reading.Observed == 0 || h.apps[provider] == "signed_out" || h.observedGeneration[provider] != h.generation {
-			continue
-		}
-		if !h.sendChanged(provider, fmt.Sprintf("kind=usage provider=%s mode=full %s", provider, usageFields(reading))) {
-			return
 		}
 	}
 	if !h.tasksCurrent || h.tasks == nil {
@@ -306,6 +304,44 @@ func (h *Helper) flush() {
 			return
 		}
 	}
+}
+
+// Claude Desktop observes the reset inventory independently of Claude Code.
+// Establish the account once with undated values, then patch the windows and
+// reset count separately so one source cannot make the other appear fresh.
+func (h *Helper) sendReading(provider string, r *Reading) bool {
+	account := provider + "_account"
+	changed := h.sent[account] != r.Account
+	prefix := "kind=usage provider=" + provider + " mode="
+	if provider == "claude" && r.ReportsBanked {
+		if changed {
+			initial := *r
+			initial.Observed = 0
+			if !h.sendChanged(provider+"_init", prefix+"full "+usageFields(&initial)) {
+				return false
+			}
+		}
+		windows := *r
+		windows.ReportsBanked = false
+		fields := usageFields(&windows)
+		if r.Session == nil && !r.SessionNoCap {
+			fields += " session=null"
+		}
+		if r.Weekly == nil {
+			fields += " weekly=null"
+		}
+		balance := Reading{Account: r.Account, Observed: r.BankedObserved, ReportsBanked: true, Banked: r.Banked}
+		if !h.sendChanged(provider, prefix+"patch "+fields) || !h.sendChanged(provider+"_banked", prefix+"patch "+usageFields(&balance)) {
+			return false
+		}
+	} else if !h.sendChanged(provider, prefix+"full "+usageFields(r)) {
+		return false
+	}
+	if changed {
+		h.sent[account] = r.Account
+		delete(h.sent, provider+"_app")
+	}
+	return true
 }
 
 // sendChanged tags fields with the clock epoch and sends them unless the
@@ -354,25 +390,40 @@ func (h *Helper) handleInput() {
 	}
 }
 
-// Network requests run outside the serial loop so heartbeats keep flowing.
+// A Stop or a Claude measurement is only a hint. Never accept quotas from
+// a hook. Coalesce bursts, including hints arriving during a slow CLI call.
+func (h *Helper) usageDue(provider string, now time.Time) bool {
+	if h.pending[provider] {
+		return false
+	}
+	if !now.Before(h.due[provider]) {
+		return true
+	}
+	last := h.lastProbe[provider]
+	if h.apps[provider] != "available" || last.IsZero() || now.Sub(last) < time.Minute {
+		return false
+	}
+	info, err := os.Lstat(filepath.Join(eventDir(), provider+".json"))
+	return err == nil && info.Mode().IsRegular() && info.ModTime().After(last) && !info.ModTime().After(now)
+}
+
+// CLI requests run outside the serial loop so heartbeats keep flowing.
 func (h *Helper) pollProviders(ctx context.Context, now time.Time) {
 	for {
 		select {
 		case result := <-h.results:
 			h.pending[result.provider] = false
 			h.due[result.provider] = now.Add(4 * time.Minute)
-			delete(h.cooldown, result.provider)
 			if result.err != nil {
 				h.due[result.provider] = now.Add(15 * time.Minute)
-				if retry, ok := errors.AsType[*usageRetryError](result.err); ok {
-					h.cooldown[result.provider] = retry.RetryAt
-				}
-				if errors.As(result.err, new(offlineError)) {
-					h.due[result.provider] = now.Add(offlineRetry)
+				if errors.As(result.err, new(timeoutError)) {
+					h.due[result.provider] = now.Add(timeoutRetry)
 				}
 				if errors.Is(result.err, errSignedOut) {
 					h.readings[result.provider] = &Reading{Account: result.provider}
-					delete(h.sent, result.provider)
+					for _, suffix := range []string{"", "_account", "_init", "_banked"} {
+						delete(h.sent, result.provider+suffix)
+					}
 					delete(h.observedGeneration, result.provider)
 				}
 			}
@@ -387,15 +438,13 @@ func (h *Helper) pollProviders(ctx context.Context, now time.Time) {
 				// generic retry delay must not postpone the requested fresh read.
 				h.due[result.provider] = now
 			}
-			if h.cooldown[result.provider].After(h.due[result.provider]) {
-				h.due[result.provider] = h.cooldown[result.provider]
-			}
 		default:
 			if ctx.Err() != nil || h.power.asleep() {
 				return
 			}
 			for _, provider := range providers {
-				if !h.pending[provider] && !now.Before(h.due[provider]) && !now.Before(h.cooldown[provider]) {
+				if h.usageDue(provider, now) {
+					h.lastProbe[provider] = now
 					h.pending[provider] = true
 					generation, salt := h.generation, h.config.Salt
 					collect := h.collect

@@ -163,13 +163,9 @@ func TestResumeRefreshesWithoutSendingLatePreSleepQuota(t *testing.T) {
 	h, lines := testHelper()
 	h.power = hostPower{systemSleeping: true, displaySleeping: true}
 	h.conn = &connection{port: &fakePort{}, name: "COM1"}
-	h.cooldown["codex"] = h.now().Add(time.Hour)
 	h.handlePowerEvent(powerEvent{kind: powerSystemSleep, active: false})
 	if h.generation != 1 || !h.due["discover"].IsZero() || !h.due["identify"].IsZero() {
 		t.Fatal("resume did not request USB verification and fresh collection")
-	}
-	if !h.cooldown["codex"].Equal(h.now().Add(time.Hour)) {
-		t.Fatal("resume discarded the provider's server cooldown")
 	}
 	if len(*lines) != 1 || !strings.Contains((*lines)[0], "state=asleep") {
 		t.Fatal("background resume woke Pipkin with sleeping displays")
@@ -177,7 +173,7 @@ func TestResumeRefreshesWithoutSendingLatePreSleepQuota(t *testing.T) {
 	h.results <- providerResult{provider: "codex", generation: 0, reading: &Reading{Account: "old", Observed: testNow - 3600}}
 	h.pollProviders(cancelledContext(), h.now())
 	h.flush()
-	if len(*lines) != 2 || strings.Contains(strings.Join(*lines, ""), "kind=usage") || !h.due["codex"].Equal(h.now()) {
+	if len(*lines) != 1 || strings.Contains(strings.Join(*lines, ""), "kind=usage") || !h.due["codex"].Equal(h.now()) {
 		t.Fatal("a queued pre-sleep result must be re-observed before sending usage")
 	}
 	h.handlePowerEvent(powerEvent{kind: powerDisplaySleep, active: false})
@@ -197,12 +193,11 @@ func TestDisplaySleepPausesProviderWork(t *testing.T) {
 	}
 }
 
-func TestResumeReobservesQueuedFailuresAndPreservesRetryAfter(t *testing.T) {
+func TestResumeReobservesQueuedFailures(t *testing.T) {
 	for _, failure := range []error{
-		errors.New("old HTTP 500"),
-		offlineError{"old network failure"},
+		errors.New("old CLI failure"),
+		timeoutError{"old CLI timeout"},
 		errSignedOut,
-		&usageRetryError{message: "old HTTP 429", RetryAt: time.Unix(testNow, 0).Add(time.Hour)},
 	} {
 		t.Run(failure.Error(), func(t *testing.T) {
 			h, _ := testHelper()
@@ -211,9 +206,6 @@ func TestResumeReobservesQueuedFailuresAndPreservesRetryAfter(t *testing.T) {
 			h.results <- providerResult{provider: "codex", generation: 0, err: failure}
 			h.pollProviders(cancelledContext(), h.now())
 			want := h.now()
-			if retry, ok := errors.AsType[*usageRetryError](failure); ok {
-				want = retry.RetryAt
-			}
 			if !h.due["codex"].Equal(want) {
 				t.Fatalf("queued pre-sleep failure delayed refresh until %v, want %v", h.due["codex"], want)
 			}
@@ -231,13 +223,13 @@ func TestPreSleepEventInterruptsSerialFlush(t *testing.T) {
 	ack := make(chan struct{})
 	h.write = func(_ context.Context, line string) error {
 		*lines = append(*lines, line)
-		if strings.Contains(line, "kind=app") {
+		if strings.Contains(line, "kind=usage") {
 			events <- powerEvent{kind: powerSystemSleep, active: true, done: ack}
 		}
 		return nil
 	}
 	h.flush()
-	if len(*lines) != 2 || !strings.Contains((*lines)[1], "state=asleep") || strings.Contains(strings.Join(*lines, ""), "kind=usage") {
+	if len(*lines) != 2 || !strings.Contains((*lines)[1], "state=asleep") || strings.Contains(strings.Join(*lines, ""), "kind=app") {
 		t.Fatalf("sleep did not interrupt queued serial work: %q", *lines)
 	}
 	select {

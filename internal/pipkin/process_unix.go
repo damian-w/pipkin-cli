@@ -16,3 +16,5 @@ func spawnDetached(binary string, args ...string) error {
 }
 
 func terminate(pid int) error { return unix.Kill(pid, unix.SIGTERM) }
+
+func hideProviderWindow(cmd *exec.Cmd) {}

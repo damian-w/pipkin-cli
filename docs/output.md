@@ -2,7 +2,7 @@
 
 Use `pipkin usage --json` for a fresh reading or `pipkin status --json` for the
 background helper's cached snapshot. Neither command needs a USB display.
-Use `pipkin tasks --json` for a fresh task check on macOS and Windows.
+Use `pipkin tasks --json` for a fresh check of local task signals.
 The schema is defined by [`Status`](../internal/pipkin/helper.go),
 [`Reading`](../internal/pipkin/readings.go) and
 [`TaskSnapshot`](../internal/pipkin/tasks.go). Examples below use invented data.
@@ -13,7 +13,7 @@ The schema is defined by [`Status`](../internal/pipkin/helper.go),
 | --- | --- |
 | `pipkin usage --json` | Collects both providers independently. Initializes local configuration if needed; does not update the helper's cache, retry schedule or display. |
 | `pipkin status --json` | Reads the saved snapshot and replaces `pid` with the current helper PID or zero. Does not contact providers or probe USB. |
-| `pipkin tasks --json` | Reads task status from the local desktop apps within five seconds. Does not contact providers, read sign-ins or need Pipkin installed, and does not update the cache. |
+| `pipkin tasks --json` | Checks Claude Code and local Codex hook events within five seconds. Leaves the helper snapshot unchanged. |
 | `pipkin usage` | Human-readable fresh usage and provider errors. |
 | `pipkin status` | Human-readable helper, display, cached allowance and task counts. Does not create files. |
 | `pipkin tasks` | Human-readable task counts per app. |
@@ -65,7 +65,7 @@ when `pid` is zero. It does not indicate provider availability.
 | State | Meaning |
 | --- | --- |
 | `available` | A subscription reading was collected. Individual metrics may still be missing; the provider app need not be open. |
-| `unavailable` | Networking, permissions, unsupported storage, malformed data or another collection error. The helper retains its last quota and observation time. Fresh usage has no previous quota. |
+| `unavailable` | Networking, permissions, missing or unsupported CLI, malformed data or another collection error. The helper retains its last quota and observation time. Fresh usage has no previous quota. |
 | `signed_out` | No usable sign-in, an expired sign-in, incompatible auth mode or confirmed account mismatch. Previous quota and identity are cleared. |
 | Key absent | The helper has not finished its first collection for this provider. |
 
@@ -81,11 +81,11 @@ or future `observed` values mean unknown age or clock skew. A stopped helper can
 leave a valid snapshot whose provider and USB states are historical.
 
 The helper polls each provider about four minutes after a successful read.
-Connection failures retry after thirty seconds; other failures wait at least
-fifteen minutes, with longer delays for HTTP 429/503 `Retry-After`. Clock changes
-and wakeups request fresh data while respecting cooldowns. Each provider read
-has a 45-second budget; HTTP requests time out after 20 seconds. The two providers
-need not share an observation time.
+A Codex stop or Claude measurement can prompt an earlier check, at most
+once a minute per provider. Concurrent signals are combined. Provider reads
+have a 45-second budget. A timeout retries after thirty seconds. Other
+failures normally wait fifteen minutes. Wake and clock changes request
+fresh data. The two providers need not share an observation time.
 
 For a continuously visible UI, read cached status and update countdowns locally.
 Repeated `usage --json` calls make new requests without the helper's backoff.
@@ -100,22 +100,22 @@ provider has a `coverage` and a `tasks` list:
 | --- | --- |
 | `partial` | Tasks were seen. Others may have been missed. |
 | `unavailable` | Nothing usable was seen: the app may be closed, incompatible or slow to answer. `tasks` is `null`. |
-| `unsupported` | Task detection doesn't run on this system (Linux). `tasks` is `null`. |
+| `unsupported` | Reserved for a source that cannot run on this system. `tasks` is `null`. |
 
 Each task has exactly these fields:
 
 | Field | Meaning |
 | --- | --- |
 | `id` | Stable opaque ID, unique per provider. Contains no title, path or prompt. |
-| `updated_at` | The app's own update time in Unix seconds, or `null`. Not a heartbeat. |
+| `updated_at` | The source update time in Unix seconds. Both current collectors emit `null`. |
 | `status` | `working`, `needs_attention`, `blocked`, `idle` or `unknown`. |
 
 | `status` | Meaning |
 | --- | --- |
 | `working` | The app reports the task is running. |
 | `needs_attention` | The task is waiting for you: an approval, a question or other input. |
-| `blocked` | Codex reports a runtime error. Claude never reports this. |
-| `idle` | Nothing is running or waiting. Doesn't mean the task succeeded. |
+| `blocked` | Reserved for a confirmed blocked task. Neither current collector infers this from an error. |
+| `idle` | The engine reports idle or the turn ended. Success is unknown. |
 | `unknown` | The task exists but its state can't be determined. |
 
 Count tasks by status and show only the counts you have. Coverage is never
@@ -123,21 +123,20 @@ complete, so a missing status doesn't mean zero and the list has no total.
 Treat unfamiliar `coverage` values as unavailable and unfamiliar statuses as
 `unknown`.
 
-Claude tasks come from live Claude Code sessions in Claude Desktop; Claude Chat,
-Cowork and remote sessions aren't included. Codex tasks come from recent chats
-open in the Codex app. Some background chats can be missed and internal subagent
-threads are excluded. A question card counts only while the turn that asked it
-is running, so a skipped card shows as `needs_attention` until that turn ends.
+Claude Code lists local interactive sessions, including terminal and desktop
+Code work. Pipkin excludes its own usage probes and ambiguous process IDs.
+Codex counts sessions seen by the [optional hooks](data-sources.md#optional-integrations).
+Question cards require separate opt-in. A skipped card can stay pending until
+the turn ends or the signal expires. A plain-text reply may leave a card
+pending. A Codex observation expires after five minutes without a new signal.
+An idle engine may still have a question open in the UI.
 
-While the computer is awake, the helper reads Claude tasks every 2 seconds and
-keeps a live connection to the Codex app, so changes show within a couple of
-seconds. It saves them as `tasks` in the status snapshot when a status changes
-and at least every 15 seconds. It is omitted before the first check. Sleep and
-wake discard earlier results. `status --json` reports
-every provider as `unavailable` (or `unsupported` on Linux) with `tasks: null`
-when the helper is stopped or the check is 45 seconds old or more, or in the
-future, keeping the original `observed_at`. The display uses the same 45-second
-limit.
+While awake, the helper checks both sources about every two seconds. It
+updates the snapshot on changes and at least every 15 seconds. Sleep and
+wake discard earlier results. When stopped, or if a check is 45 seconds old
+or in the future, `status --json` preserves `observed_at` and reports
+`tasks: null` with unavailable or unsupported coverage. The display also
+expires counts after 45 seconds.
 
 `pipkin tasks` never updates the cache or the display. The helper sends the
 display only each provider's coverage and its working, needs-attention and
@@ -164,10 +163,10 @@ blocked counts, when they change and at least every 15 seconds. See the
 
 | Field | Type / presence | Meaning |
 | --- | --- | --- |
-| `source` | String; omitted when empty | Credential source, for diagnostics. |
+| `source` | String; omitted when empty | Usage source, for diagnostics. |
 | `plan` | String; omitted when empty | Provider's plan label; no fixed enumeration. |
 | `account` | String, always | Opaque installation-scoped identity, or `codex`/`claude` when unknown. |
-| `observed` | Unix seconds; omitted when zero | Local time when the subscription response was parsed. |
+| `observed` | Unix seconds; omitted when zero | Codex App Server read time or verified Claude usage time. Missing means unknown age. |
 | `session`, `weekly` | Window or null, always | Session and weekly allowance. Null means no known window. |
 | `session_no_cap` | Boolean; emitted only when true | Confirmed weekly-only Codex plan; `session` is null. |
 | `models` | Name → window; omitted when empty | Additional model/scoped limits, which can overlap main limits. |
@@ -175,6 +174,7 @@ blocked counts, when they change and at least every 15 seconds. See the
 | `credits` | Object; omitted when unavailable | Codex's provider-reported credits. |
 | `reports_banked` | Boolean; emitted only when true | The reading supports reporting reset grants. |
 | `banked` | Nonnegative integer; omitted when unknown | Available reset grants; zero is a known balance. |
+| `banked_observed` | Unix seconds, optional | Date of the Claude Desktop reset inventory. Independent of `observed`. |
 | `reset_grants` | Array; omitted when empty or unavailable | Claude reset types, counts and expiration dates. |
 
 Optional objects are omitted when unavailable; readers should also tolerate null.
@@ -183,14 +183,11 @@ zero.
 
 ### Source and account
 
-Codex sources are `codex_auth_file` and `codex_keyring`. Claude sources are
-`claude-desktop`, `claude-keychain` and `claude-auth-file`.
-
-Account values hash an installation salt and provider identity; Claude Desktop
-also includes the organization. Treat them as opaque. Reinstalling with a new
-configuration or rotating a fallback token can change the value. Placeholders
-cannot distinguish accounts. When identity changes, clear history for the old
-account. Do not merge accounts across installations or use these values as names.
+Sources are `codex-app-server` and `claude-code`. Previously saved snapshots
+may have different source names. Account references hash an installation
+salt, the user and the workspace. References may change after upgrading
+from 2.2.1 or resetting the configuration. Clear history on account changes.
+Never merge readings based on equal percentages or a placeholder account.
 
 ### Allowance windows
 
@@ -235,7 +232,7 @@ or subtract model usage from the main limit.
 | `used` | Number or null, always | Amount used in the named currency. |
 | `limit` | Positive number or null, always | Reported cap. |
 | `remaining` | Number or null, always | `max(0, limit - used)` when both are known. |
-| `currency` | String; omitted when empty | Currently `USD`; amounts are already converted from cents to dollars. |
+| `currency` | String; omitted when empty | Provider currency or `USD` by default. Amounts are already converted from cents. |
 | `reset` | Unix seconds; omitted when unknown | Extra-usage reset, independent of allowance windows. |
 
 A source cap of zero means uncapped and becomes null, as do missing/invalid
@@ -251,8 +248,8 @@ the known balance, including zero. A reported absence of credits with no balance
 normalizes to zero. Available credits with a null balance mean “Balance unknown.”
 
 Banked resets are separate from credits and monetary usage. `reports_banked: true` without `banked` means an unknown balance; an absent flag does not prove
-the plan has no resets. Codex sets the flag on successful reads. Claude sets it
-when eligibility is reported, excludes expired grants and caps the sum at
+the plan has no resets. Both providers set the flag on successful reads. Claude uses a
+separately dated personal Desktop cache, skips expired grants and caps the sum at
 1,000,000. The USB writer caps either provider's count at 1,000,000. Neither
 credits nor reset grants have purchase or redemption controls in the CLI.
 
@@ -281,7 +278,7 @@ Fresh usage with known optional metrics and a missing Claude weekly reset:
   "states": {"codex": "available", "claude": "available"},
   "readings": {
     "codex": {
-      "source": "codex_auth_file",
+      "source": "codex-app-server",
       "plan": "pro",
       "account": "c1111111111111111",
       "observed": 1790683202,
@@ -293,7 +290,7 @@ Fresh usage with known optional metrics and a missing Claude weekly reset:
       "banked": 2
     },
     "claude": {
-      "source": "claude-desktop",
+      "source": "claude-code",
       "plan": "max",
       "account": "a2222222222222222",
       "observed": 1790683203,
@@ -301,7 +298,8 @@ Fresh usage with known optional metrics and a missing Claude weekly reset:
       "weekly": {"used": 500, "seconds": 604800},
       "extra_usage": {"enabled": true, "used": 12.5, "limit": 50, "remaining": 37.5, "currency": "USD"},
       "reports_banked": true,
-      "banked": 0
+      "banked": 0,
+      "banked_observed": 1790680000
     }
   },
   "updated": 1790683200
@@ -321,7 +319,7 @@ time remains unchanged; Claude's old quota is cleared. If the helper stops,
   "states": {"codex": "unavailable", "claude": "signed_out"},
   "readings": {
     "codex": {
-      "source": "codex_auth_file",
+      "source": "codex-app-server",
       "plan": "pro",
       "account": "c1111111111111111",
       "observed": 1790683202,
@@ -335,7 +333,7 @@ time remains unchanged; Claude's old quota is cleared. If the helper stops,
     "claude": {"account": "claude", "session": null, "weekly": null}
   },
   "codex_error": "Can't reach Codex. Check your internet connection.",
-  "claude_error": "Sign-in expired. Open Claude to sign in again.",
+  "claude_error": "Sign in with a subscription using claude auth login.",
   "updated": 1790684400
 }
 ```
@@ -350,11 +348,12 @@ Show remaining allowance, reset countdown and age for each provider. Keep zero,
 unknown, no cap, not started and last known distinct. Use text/icons alongside
 colour and give screen readers the remaining percentage. Keep helper, USB and
 provider status separate. Escape provider-controlled labels and errors.
-For expired sign-ins, direct users to the provider app; on macOS, blocked
-Keychain permission can be resolved explicitly with `pipkin authorize`.
+Use `codex login` or `claude auth login` to renew a sign-in.
 
 JSON is not a USB packet. The helper sends session/weekly windows, account,
 observation time and banked resets using the [display protocol](https://github.com/damian-w/pipkin/blob/main/docs/protocol.md).
+Claude windows and banked resets use independent timestamped patches after
+an initial full snapshot. A missing date stays unknown (`observed=null`).
 Plan, source, models, credits, extra usage, reset grant details and JSON errors
 stay on the computer.
 Unknown serial keys are rejected by the firmware, so adding display metrics

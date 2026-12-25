@@ -1,245 +1,270 @@
 package pipkin
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
-	"math"
-	"net/http"
-	"slices"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strconv"
 	"strings"
 	"time"
 )
 
-type claudeAccountProfile struct {
-	Account struct {
-		UUID string `json:"uuid"`
-	} `json:"account"`
-	Organization struct {
-		UUID string `json:"uuid"`
-		Type string `json:"organization_type"`
-	} `json:"organization"`
-}
-
-func (p *claudeAccountProfile) identity() string {
-	return strings.ToLower(p.Account.UUID + "|" + p.Organization.UUID)
-}
-
-// fetchClaudeProfile returns the token's account, or nil when the profile is invalid.
-func fetchClaudeProfile(ctx context.Context, token string) (*claudeAccountProfile, error) {
-	raw, err := requestClaudeOAuth(ctx, token, "profile")
-	if err != nil {
-		return nil, err
+// Use only control messages, never a user prompt. Discard notifications,
+// account details and any private error text.
+func control(send *json.Encoder, lines *bufio.Scanner, op string, dst any) error {
+	req := map[string]any{"subtype": op}
+	if op == "get_usage" {
+		req["skip_behaviors"] = true
 	}
-	var profile claudeAccountProfile
-	if json.Unmarshal(raw, &profile) != nil || !validUUID(profile.Account.UUID) || !validUUID(profile.Organization.UUID) {
-		return nil, nil
+	if send.Encode(map[string]any{"type": "control_request", "request_id": op, "request": req}) == nil {
+		for lines.Scan() {
+			var m struct {
+				Type     string
+				Response struct {
+					ID       string `json:"request_id"`
+					Subtype  string
+					Response json.RawMessage
+				}
+			}
+			if json.Unmarshal(lines.Bytes(), &m) != nil {
+				break
+			}
+			if m.Type != "control_response" || m.Response.ID != op {
+				continue
+			}
+			if m.Response.Subtype == "success" && json.Unmarshal(m.Response.Response, dst) == nil {
+				return nil
+			}
+			break
+		}
 	}
-	return &profile, nil
+	return errors.New("Claude Code " + op + " failed or timed out")
 }
 
 func fetchClaudeUsage(ctx context.Context, salt string) (*Reading, error) {
-	credential, err := loadClaudeCredential(ctx)
+	active, err := claudeLogin(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return fetchClaudeCredentialUsage(ctx, credential, salt)
-}
-
-func fetchClaudeCredentialUsage(ctx context.Context, credential claudeCredential, salt string) (*Reading, error) {
-	raw, err := requestClaudeOAuth(ctx, credential.AccessToken, "usage?cedar_ember=1")
+	send, lines, closeClient, err := startClient(ctx, "claude", "-p",
+		"--safe-mode", "--no-session-persistence", "--session-id", usageSessionID(),
+		"--strict-mcp-config", "--tools", "", "--permission-mode", "dontAsk",
+		"--input-format", "stream-json", "--output-format", "stream-json", "--verbose")
 	if err != nil {
 		return nil, err
 	}
-	reading, err := parseClaudeUsage(raw, time.Now())
+	r, err := claudeReport(send, lines, active, salt)
+	checked := time.Now()
+	closeClient()
 	if err != nil {
 		return nil, err
 	}
-	reading.Source = credential.source
-	reading.Plan = credential.Plan
-	identity := credential.identity
-	account := credential.profile
-	var profileErr error
-	if account == nil {
-		account, profileErr = fetchClaudeProfile(ctx, credential.AccessToken)
-	}
-	if account != nil {
-		actual := account.identity()
-		if identity != "" && identity != actual {
-			return nil, signedOutError("Saved sign-in no longer matches the active account. Open Claude to sign in again.")
-		}
-		identity = actual
-		if account.Organization.Type != "" {
-			reading.Plan = strings.TrimPrefix(account.Organization.Type, "claude_")
-		}
-	}
-	if credential.source == claudeDesktopSource && account == nil {
-		if profileErr != nil {
-			return nil, profileErr
-		}
-		return nil, errors.New("Claude Desktop account identity could not be verified")
-	}
-	if credential.desktopDir != "" {
-		if err := validateClaudeDesktopIdentity(ctx, credential); err != nil {
-			return nil, err
-		}
-	}
-	if identity == "" {
-		identity = credential.AccessToken
-	}
-	reading.Account = accountDigest("a", salt, identity)
-	return reading, nil
-}
-
-func requestClaudeOAuth(ctx context.Context, token, endpoint string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.anthropic.com/api/oauth/"+endpoint, nil)
+	after, err := claudeLogin(ctx)
 	if err != nil {
-		return nil, errors.New("Claude usage request could not be created")
+		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(token))
-	req.Header.Set("anthropic-beta", "oauth-2025-04-20")
-	// This surface header also makes the usage endpoint report reset grants.
-	req.Header.Set("User-Agent", "claude-cli/2.1.280 (external, cli)")
-	return requestUsage(req, "Claude", map[int]error{
-		http.StatusUnauthorized: signedOutError("Sign-in expired. Open Claude to sign in again."),
-		http.StatusForbidden:    errors.New("Claude sign-in cannot read subscription usage"),
-	})
+	if err := active.verify(after); err != nil {
+		return nil, err
+	}
+	r.matchClaudeTime(active, checked)
+	desktopGrants(r, active.workspace, time.Now())
+	return r, nil
 }
 
-type claudeUsageWindow struct {
-	Utilization *float64        `json:"utilization"`
-	ResetsAt    json.RawMessage `json:"resets_at"`
+func claudeReport(send *json.Encoder, lines *bufio.Scanner, active identity, salt string) (*Reading, error) {
+	var init struct {
+		Account struct{ Email string }
+		Version string `json:"claude_code_version"`
+		Org     string `json:"stored_login_organization_uuid"`
+	}
+	if err := control(send, lines, "initialize", &init); err != nil {
+		return nil, err
+	}
+	// Older builds can silently ignore skip_behaviors and inspect local history.
+	suffix, supported := strings.CutPrefix(init.Version, "2.1.")
+	patch, err := strconv.ParseUint(suffix, 10, 32)
+	if !supported || err != nil || patch < 358 {
+		return nil, errors.New("usage requires Claude Code 2.1.358 or a newer 2.1 build")
+	}
+	if err := active.verify(identity{strings.ToLower(init.Account.Email), init.Org}); err != nil {
+		return nil, err
+	}
+	var u struct {
+		Plan      string          `json:"subscription_type"`
+		Available bool            `json:"rate_limits_available"`
+		Limits    json.RawMessage `json:"rate_limits"`
+	}
+	if err := control(send, lines, "get_usage", &u); err != nil {
+		return nil, err
+	}
+	if !u.Available {
+		return nil, errors.New("no subscription usage returned by Claude Code")
+	}
+	r, err := parseClaudeUsage(u.Limits)
+	if err != nil {
+		return nil, err
+	}
+	r.Account = active.digest("a", salt)
+	r.Source, r.Plan, r.ReportsBanked = "claude-code", u.Plan, true
+	return r, nil
 }
 
-func claudeWindowValue(raw json.RawMessage, seconds int64, session bool) *Window {
-	var value claudeUsageWindow
-	if json.Unmarshal(raw, &value) != nil || value.Utilization == nil || math.IsNaN(*value.Utilization) || math.IsInf(*value.Utilization, 0) {
+type claudeWindow struct {
+	Name  string          `json:"display_name"`
+	Used  *float64        `json:"utilization"`
+	Reset json.RawMessage `json:"resets_at"`
+}
+
+func (w claudeWindow) value(seconds int64) *Window {
+	if w.Used == nil || *w.Used < 0 || *w.Used > 100 || len(w.Reset) > 0 && w.Reset[0] != '"' && string(w.Reset) != "null" {
 		return nil
 	}
-	var reset string
-	if len(value.ResetsAt) != 0 && json.Unmarshal(value.ResetsAt, &reset) != nil {
-		return nil
-	}
-	// Claude's idle session has exactly zero usage and an explicitly null reset.
-	return &Window{Used: usedTenths(*value.Utilization), Reset: claudeReset(reset), Seconds: seconds,
-		NotStarted: session && *value.Utilization == 0 && string(value.ResetsAt) == "null"}
+	return &Window{Used: usedTenths(*w.Used), Reset: claudeDate(w.Reset), Seconds: seconds,
+		NotStarted: seconds == 5*3600 && *w.Used == 0 && string(w.Reset) == "null"}
 }
 
-func claudeReset(value string) int64 {
-	parsed, err := time.Parse(time.RFC3339Nano, value)
-	if err != nil {
+func claudeDate(raw json.RawMessage) int64 {
+	var t time.Time
+	if json.Unmarshal(raw, &t) != nil {
 		return 0
 	}
-	return validEpoch(float64(parsed.Unix()))
+	return validEpoch(float64(t.Unix()))
 }
 
-func claudeResetType(givesBackWeekly, clears json.RawMessage) string {
-	var givesBack *bool
-	if json.Unmarshal(givesBackWeekly, &givesBack) != nil || givesBack == nil {
-		return "unknown"
-	}
-	if *givesBack {
-		return "fable"
-	}
-	var limits []string
-	if json.Unmarshal(clears, &limits) == nil && slices.Contains(limits, "five_hour") && slices.Contains(limits, "seven_day") {
-		return "full"
-	}
-	return "unknown"
-}
-
-func parseClaudeUsage(raw []byte, now time.Time) (*Reading, error) {
+// Normalize both CLI and local cache windows so timestamps are only borrowed
+// for a matching snapshot. A CLI fallback can be up to an hour old.
+func parseClaudeUsage(raw []byte) (*Reading, error) {
 	var payload map[string]json.RawMessage
 	if json.Unmarshal(raw, &payload) != nil {
 		return nil, errors.New("Claude usage response is invalid")
 	}
-	r := &Reading{Account: "claude", Observed: now.Unix(), Models: make(map[string]*Window)}
-	r.Session = claudeWindowValue(payload["five_hour"], 5*3600, true)
-	r.Weekly = claudeWindowValue(payload["seven_day"], 7*86400, false)
-	for key, value := range payload {
-		if strings.HasPrefix(key, "seven_day_") {
-			if window := claudeWindowValue(value, 7*86400, false); window != nil {
-				r.Models[strings.TrimPrefix(key, "seven_day_")] = window
+	var breakdown struct {
+		AsOf json.RawMessage `json:"as_of"`
+	}
+	_ = json.Unmarshal(payload["seven_day_breakdown"], &breakdown)
+	r := &Reading{Observed: claudeDate(breakdown.AsOf), ExtraUsage: claudeExtra(payload["extra_usage"])}
+	addModel := func(w claudeWindow) {
+		name := strings.ToLower(strings.TrimSpace(w.Name))
+		if v := w.value(7 * 86400); v != nil && name != "session" && name != "weekly" && validModelName(name) {
+			if r.Models == nil {
+				r.Models = make(map[string]*Window)
 			}
+			r.Models[name] = v
 		}
 	}
+	window := func(value json.RawMessage) claudeWindow {
+		var w claudeWindow
+		if json.Unmarshal(value, &w) != nil {
+			return claudeWindow{}
+		}
+		return w
+	}
+	r.Session = window(payload["five_hour"]).value(5 * 3600)
+	r.Weekly = window(payload["seven_day"]).value(7 * 86400)
+	for key, value := range payload {
+		if name, ok := strings.CutPrefix(key, "seven_day_"); ok && name != "breakdown" {
+			w := window(value)
+			w.Name = name
+			addModel(w)
+		}
+	}
+	// The disk representation uses limits/weekly_scoped instead of model_scoped.
 	var limits []struct {
-		Kind     string   `json:"kind"`
-		Percent  *float64 `json:"percent"`
-		ResetsAt string   `json:"resets_at"`
-		Scope    struct {
-			Model struct {
-				DisplayName string `json:"display_name"`
-			} `json:"model"`
-		} `json:"scope"`
+		Kind    string
+		Percent *float64
+		Reset   json.RawMessage `json:"resets_at"`
+		Scope   struct{ Model claudeWindow }
 	}
 	if json.Unmarshal(payload["limits"], &limits) == nil {
-		for _, limit := range limits {
-			name := strings.ToLower(strings.TrimSpace(limit.Scope.Model.DisplayName))
-			if limit.Kind == "weekly_scoped" && limit.Percent != nil && len(name) > 0 && len(name) <= 80 && !strings.ContainsAny(name, "\r\n\t") {
-				r.Models[name] = &Window{Used: usedTenths(*limit.Percent), Reset: claudeReset(limit.ResetsAt), Seconds: 7 * 86400}
+		for _, l := range limits {
+			if l.Kind == "weekly_scoped" {
+				addModel(claudeWindow{l.Scope.Model.Name, l.Percent, l.Reset})
 			}
 		}
 	}
-	var extra *struct {
-		Enabled bool     `json:"is_enabled"`
-		Used    *float64 `json:"used_credits"`
-		Limit   *float64 `json:"monthly_limit"`
-		Reset   string   `json:"resets_at"`
-	}
-	if json.Unmarshal(payload["extra_usage"], &extra) == nil && extra != nil {
-		r.ExtraUsage = &ExtraUsage{Enabled: extra.Enabled, Currency: "USD", Reset: claudeReset(extra.Reset)}
-		if extra.Used != nil && *extra.Used >= 0 {
-			amount := *extra.Used / 100
-			r.ExtraUsage.Used = &amount
-		}
-		if extra.Limit != nil && *extra.Limit > 0 {
-			// Anthropic uses zero for uncapped extra usage, not a zero-dollar cap.
-			amount := *extra.Limit / 100
-			r.ExtraUsage.Limit = &amount
-		}
-		if r.ExtraUsage.Used != nil && r.ExtraUsage.Limit != nil {
-			amount := math.Max(0, *r.ExtraUsage.Limit-*r.ExtraUsage.Used)
-			r.ExtraUsage.Remaining = &amount
+	var models []claudeWindow
+	if json.Unmarshal(payload["model_scoped"], &models) == nil {
+		for _, w := range models {
+			addModel(w)
 		}
 	}
-	var resets *struct {
-		Eligible *bool `json:"eligible"`
-		Grants   *[]struct {
-			Left   *int64 `json:"resets_left"`
-			EndsAt string `json:"ends_at"`
-			// Unknown type metadata must not invalidate a legacy reset balance.
-			GivesBackWeekly json.RawMessage `json:"gives_back_weekly"`
-			Clears          json.RawMessage `json:"clears"`
-		} `json:"grants"`
-	}
-	if json.Unmarshal(payload["cedar_ember"], &resets) == nil && resets != nil && resets.Eligible != nil {
-		r.ReportsBanked = true
-		var count int64
-		var grants []ResetGrant
-		known := !*resets.Eligible || resets.Grants != nil
-		if *resets.Eligible && resets.Grants != nil {
-			for _, grant := range *resets.Grants {
-				expiry := claudeReset(grant.EndsAt)
-				if grant.Left == nil || *grant.Left < 0 || grant.EndsAt != "" && expiry == 0 {
-					known = false
-					continue
-				}
-				if *grant.Left > 0 && (expiry == 0 || expiry > now.Unix()) {
-					remaining := min(*grant.Left, maxBanked)
-					count = min(maxBanked, count+remaining)
-					grants = append(grants, ResetGrant{Type: claudeResetType(grant.GivesBackWeekly, grant.Clears),
-						Remaining: remaining, ExpiresAt: expiry})
-				}
-			}
-		}
-		if known {
-			r.Banked = &count
-			r.ResetGrants = grants
-		}
-	}
-	if r.Session == nil && r.Weekly == nil && len(r.Models) == 0 && r.ExtraUsage == nil && !r.ReportsBanked {
+	if r.Session == nil && r.Weekly == nil && len(r.Models) == 0 && r.ExtraUsage == nil {
 		return nil, errors.New("Claude usage response has no recognized limits")
 	}
 	return r, nil
+}
+
+// Convert provider cents to currency units once. A zero cap means uncapped.
+func claudeExtra(raw json.RawMessage) *ExtraUsage {
+	var c *struct {
+		Enabled  bool            `json:"is_enabled"`
+		Used     *float64        `json:"used_credits"`
+		Limit    *float64        `json:"monthly_limit"`
+		Currency string          `json:"currency"`
+		Reset    json.RawMessage `json:"resets_at"`
+	}
+	if json.Unmarshal(raw, &c) != nil || c == nil {
+		return nil
+	}
+	x := &ExtraUsage{Enabled: c.Enabled, Currency: strings.ToUpper(strings.TrimSpace(c.Currency)), Reset: claudeDate(c.Reset)}
+	if x.Currency == "" {
+		x.Currency = "USD"
+	}
+	if c.Used != nil && *c.Used >= 0 {
+		x.Used = new(*c.Used / 100)
+	}
+	if c.Limit != nil && *c.Limit > 0 {
+		x.Limit = new(*c.Limit / 100)
+		if x.Used != nil {
+			x.Remaining = new(max(0, *c.Limit-*c.Used) / 100)
+		}
+	}
+	return x
+}
+
+// Claude can omit the breakdown timestamp even when it returns a model list.
+// An offline reply can carry exactly that list. Never date it by the RPC time.
+// Only the usage cache and matching non-secret identity fields are decoded.
+// All quotas still come from get_usage.
+func (r *Reading) matchClaudeTime(active identity, now time.Time) {
+	if r.Observed != 0 || (r.Plan != "pro" && r.Plan != "max") || (r.Session == nil && r.Weekly == nil && len(r.Models) == 0) {
+		return
+	}
+	dir := os.Getenv("CLAUDE_CONFIG_DIR")
+	if dir == "" {
+		dir, _ = os.UserHomeDir()
+	}
+	if !filepath.IsAbs(dir) {
+		return
+	}
+	path := filepath.Join(dir, ".claude.json")
+	var cfg struct {
+		OAuthAccount           struct{ AccountUUID, OrganizationUUID, EmailAddress string }
+		CachedUsageUtilization struct {
+			FetchedAtMs int64
+			AccountUUID string
+			Utilization json.RawMessage
+		}
+	}
+	if !readJSONCache(path, maxRecord, &cfg) {
+		return
+	}
+	who, c := cfg.OAuthAccount, cfg.CachedUsageUtilization
+	if !uuidPattern.MatchString(who.AccountUUID) || c.AccountUUID != who.AccountUUID ||
+		active.verify(identity{strings.ToLower(who.EmailAddress), who.OrganizationUUID}) != nil {
+		return
+	}
+	at := validEpoch(float64(c.FetchedAtMs / 1000))
+	if at == 0 || c.FetchedAtMs > now.UnixMilli() {
+		return
+	}
+	sample, err := parseClaudeUsage(c.Utilization)
+	if err == nil && reflect.DeepEqual(sample.Session, r.Session) && reflect.DeepEqual(sample.Weekly, r.Weekly) &&
+		reflect.DeepEqual(sample.Models, r.Models) && reflect.DeepEqual(sample.ExtraUsage, r.ExtraUsage) {
+		r.Observed = at
+	}
 }

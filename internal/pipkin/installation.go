@@ -279,7 +279,6 @@ type installationActions struct {
 	register                 func() error
 	snapshot                 func() (func() error, error)
 	configure, undoConfigure func() error
-	authorize                func()
 }
 
 func helperInstallationActions() installationActions {
@@ -337,9 +336,6 @@ func activateBinaries(staged *stagedBinaries, actions installationActions) error
 	// Rewrite startup so it launches the binaries just installed.
 	if err := actions.register(); err != nil {
 		return fail(err)
-	}
-	if actions.authorize != nil {
-		actions.authorize()
 	}
 	if actions.configure != nil {
 		if err := actions.configure(); err != nil {

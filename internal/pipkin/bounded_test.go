@@ -2,12 +2,17 @@ package pipkin
 
 import (
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"testing/iotest"
 )
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestReadBounded(t *testing.T) {
 	for _, size := range []int{0, 4, 5} {
@@ -32,16 +37,16 @@ func TestReadBounded(t *testing.T) {
 	}
 }
 
-func TestCredentialFileLimits(t *testing.T) {
+func TestProviderFileLimits(t *testing.T) {
 	for _, test := range []struct {
 		name  string
 		limit int
 	}{
-		{"codex", maxCredentialSize},
-		{"claude", maxClaudeFileSize},
+		{"reply", maxRecord},
+		{"event", 4096},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "credentials")
+			path := filepath.Join(t.TempDir(), "provider")
 			for _, size := range []int{test.limit, test.limit + 1} {
 				if err := os.WriteFile(path, []byte(strings.Repeat("private-content", size/15+1)[:size]), 0600); err != nil {
 					t.Fatal(err)
@@ -52,7 +57,7 @@ func TestCredentialFileLimits(t *testing.T) {
 						t.Fatalf("boundary rejected: %v", err)
 					}
 				} else if err == nil || data != nil || strings.Contains(err.Error(), "private-content") {
-					t.Fatal("oversized credential must fail without returning content")
+					t.Fatal("oversized file must fail without returning content")
 				}
 			}
 		})

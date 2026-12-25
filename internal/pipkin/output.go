@@ -107,7 +107,7 @@ func writeProviders(w io.Writer, s Status, now int64, detailed bool) error {
 			continue
 		}
 		failed := message != "" || state != "" && state != "available"
-		if !outputHasReading(reading) {
+		if !reading.hasData() {
 			out.line("  ", "No reading yet")
 			if message != "" {
 				out.line("  ! ", message)
@@ -161,7 +161,12 @@ func writeProviders(w io.Writer, s Status, now int64, detailed bool) error {
 		for _, row := range rows {
 			out.row(row[0], row[1], width)
 		}
-		if !failed && reading.Observed > 0 && reading.Observed <= now && now-reading.Observed >= 5*60 {
+		if detailed && reading.BankedObserved > 0 && reading.BankedObserved <= now {
+			out.line("  ", "Reset balance checked "+outputDuration(now-reading.BankedObserved)+" ago")
+		}
+		if !failed && (reading.Observed <= 0 || reading.Observed > now) {
+			out.line("  ", "Reading age unknown")
+		} else if !failed && now-reading.Observed >= 5*60 {
 			out.line("  ", "Last reading "+outputDuration(now-reading.Observed)+" ago")
 		}
 		if message != "" {
@@ -179,12 +184,6 @@ func outputCalmSignOut(message string) bool {
 		return true
 	}
 	return false
-}
-
-func outputHasReading(reading *Reading) bool {
-	return reading != nil && (reading.SessionNoCap || reading.Session != nil || reading.Weekly != nil ||
-		len(reading.Models) > 0 || reading.Credits != nil || reading.ExtraUsage != nil ||
-		reading.ReportsBanked || reading.Banked != nil || len(reading.ResetGrants) > 0)
 }
 
 // outputResetGrants groups grants by type and expiration without changing the reading.

@@ -297,3 +297,19 @@ func TestUninstallWithoutFolderStillRemovesStartupAndLauncher(t *testing.T) {
 		t.Fatal("uninstall recreated the missing folder")
 	}
 }
+
+func TestRemovalAllowsOnlyOwnedEvents(t *testing.T) {
+	dir, home, work := removalTestInstallation(t)
+	t.Setenv("PIPKIN_HOME", dir)
+	if err := ensureEventDir(); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"integrations-claude", "integrations-codex", "claude.json", "codex.json", "codex-" + hookID("s") + ".json", "q-codex-" + hookID("s") + "-" + hookID("t") + "-" + hookID("q"), "00000000-0000-4000-8000-000000000001.tmp", "user.tmp"} {
+		if err := os.WriteFile(filepath.Join(eventDir(), name), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := inspectRemovalTarget(dir, home, work); (err != nil) != (name == "user.tmp") {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+}

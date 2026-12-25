@@ -32,73 +32,61 @@ func TestCommandPhaseErrorKeepsCauseAndSeparatesSafeDetails(t *testing.T) {
 }
 
 func TestInstallFlowSummarizesAfterActivationAndUsesExactPATHHint(t *testing.T) {
-	for _, denied := range []bool{false, true} {
-		t.Run(fmt.Sprint(denied), func(t *testing.T) {
-			var output bytes.Buffer
-			var events []string
-			lock := &flowTestLock{}
-			stage := &stagedBinaries{folder: filepath.Join(t.TempDir(), "stage")}
-			if err := os.Mkdir(stage.folder, 0700); err != nil {
-				t.Fatal(err)
-			}
-			launcher := "/Users/O'Brien test/.local/bin/pipkin"
-			deps := installCommandDeps{
-				buildVersion: "9.8.7", goos: "darwin",
-				lock:            func() (io.Closer, error) { events = append(events, "lock"); return lock, nil },
-				stage:           func() (*stagedBinaries, error) { events = append(events, "stage"); return stage, nil },
-				launcherMissing: func() (bool, error) { return true, nil },
-				config: func() (Config, string, error) {
-					events = append(events, "config")
-					return Config{}, "/synthetic/config.bad", nil
-				},
-				configure: func() error { events = append(events, "configure"); return nil },
-				undo:      func() error { t.Fatal("successful flow undid the launcher"); return nil },
-				authorize: func(_ io.Writer, out io.Writer) {
-					events = append(events, "authorize")
-					if output.Len() != 0 {
-						t.Fatal("install success was reported before activation")
-					}
-					if denied {
-						fmt.Fprintln(out, "Pipkin can't read Claude's sign-in yet. Run the authorize command.")
-					}
-				},
-				hint:    func(args ...string) string { return commandHintFor("darwin", launcher, false, args...) },
-				pathFix: installPathFix("darwin", launcher, false), permissionHint: func() string { return "" },
-			}
-			deps.activate = func(_ *stagedBinaries, actions installationActions) error {
-				events = append(events, "activate")
-				actions.authorize()
-				if err := actions.configure(); err != nil {
-					t.Fatal(err)
-				}
-				return nil
-			}
-			if err := runInstallCommand(&output, deps); err != nil {
-				t.Fatal(err)
-			}
-			if !lock.closed || !slices.Equal(events, []string{"lock", "stage", "config", "activate", "authorize", "configure"}) {
-				t.Fatalf("install flow changed its order or leaked its lock: %v", events)
-			}
-			if _, err := os.Stat(stage.folder); !errors.Is(err, os.ErrNotExist) {
-				t.Fatal("staging was not cleaned")
-			}
-			text := output.String()
-			if !strings.HasPrefix(text, "Pipkin 9.8.7 is installed and running.") || !strings.Contains(text, "when you log in") || !strings.Contains(text, "The old file is at /synthetic/config.bad") {
-				t.Fatalf("install omitted its summary or config backup: %s", text)
-			}
-			if !strings.Contains(text, "Next: "+deps.hint("status")) || !strings.Contains(text, deps.pathFix) {
-				t.Fatalf("install did not provide shell-safe usable commands: %s", text)
-			}
-			if strings.Contains(text, ".zshrc") || strings.Contains(text, ".bashrc") || strings.Contains(text, "detected automatically") {
-				t.Fatal("install edits shell startup or claims access that was not verified")
-			}
-			if strings.Contains(text, "sign-in yet") != denied {
-				t.Fatal("authorization result was lost or invented")
-			}
-		})
+	var output bytes.Buffer
+	var events []string
+	lock := &flowTestLock{}
+	stage := &stagedBinaries{folder: filepath.Join(t.TempDir(), "stage")}
+	if err := os.Mkdir(stage.folder, 0700); err != nil {
+		t.Fatal(err)
+	}
+	launcher := "/Users/O'Brien test/.local/bin/pipkin"
+	deps := installCommandDeps{
+		buildVersion: "9.8.7", goos: "darwin",
+		lock:            func() (io.Closer, error) { events = append(events, "lock"); return lock, nil },
+		stage:           func() (*stagedBinaries, error) { events = append(events, "stage"); return stage, nil },
+		launcherMissing: func() (bool, error) { return true, nil },
+		config: func() (Config, string, error) {
+			events = append(events, "config")
+			return Config{}, "/synthetic/config.bad", nil
+		},
+		configure: func() error { events = append(events, "configure"); return nil },
+		undo:      func() error { t.Fatal("successful flow undid the launcher"); return nil },
+		hint:      func(args ...string) string { return commandHintFor("darwin", launcher, false, args...) },
+		pathFix:   installPathFix("darwin", launcher, false), permissionHint: func() string { return "" },
+	}
+	deps.activate = func(_ *stagedBinaries, actions installationActions) error {
+		events = append(events, "activate")
+		if output.Len() != 0 {
+			t.Fatal("premature success")
+		}
+		if err := actions.configure(); err != nil {
+			t.Fatal(err)
+		}
+		return nil
+	}
+	if err := runInstallCommand(&output, deps); err != nil {
+		t.Fatal(err)
+	}
+	if !lock.closed || !slices.Equal(events, []string{"lock", "stage", "config", "activate", "configure"}) {
+		t.Fatalf("install flow changed its order or leaked its lock: %v", events)
+	}
+	if _, err := os.Stat(stage.folder); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("staging was not cleaned")
+	}
+	text := output.String()
+	if !strings.HasPrefix(text, "Pipkin 9.8.7 is installed and running.") || !strings.Contains(text, "when you log in") || !strings.Contains(text, "The old file is at /synthetic/config.bad") {
+		t.Fatalf("install omitted its summary or config backup: %s", text)
+	}
+	if !strings.Contains(text, "Next: "+deps.hint("status")) || !strings.Contains(text, deps.pathFix) {
+		t.Fatalf("install did not provide shell-safe usable commands: %s", text)
+	}
+	if strings.Contains(text, ".zshrc") || strings.Contains(text, ".bashrc") || strings.Contains(text, "detected automatically") {
+		t.Fatal("install edits shell startup or claims access that was not verified")
+	}
+	if !strings.Contains(text, "claude auth login") || strings.Contains(text, "Keychain") {
+		t.Error("incorrect sign-in guidance")
 	}
 }
-
 func TestInstallFlowConfigFailurePreservesBackupAndDoesNotActivate(t *testing.T) {
 	lock := &flowTestLock{}
 	want := errors.New("synthetic settings error")
@@ -146,16 +134,8 @@ func TestUpdateFlowAdvisesInBothSuccessBranchesWithoutChangingActivation(t *test
 					return &stagedBinaries{folder: t.TempDir()}, nil
 				},
 				config: func() (Config, error) { events = append(events, "config"); return Config{}, nil },
-				authorize: func(_ io.Writer, out io.Writer) {
-					events = append(events, "authorize")
-					fmt.Fprintln(out, "Synthetic authorization warning")
-				},
 				activate: func(_ *stagedBinaries, actions installationActions) error {
 					events = append(events, "activate")
-					actions.authorize()
-					if strings.Contains(output.String(), "Synthetic authorization") {
-						t.Fatal("authorization warning escaped before success")
-					}
 					return nil
 				},
 				advisory: func(io.Writer) { events = append(events, "advisory") },
@@ -165,7 +145,7 @@ func TestUpdateFlowAdvisesInBothSuccessBranchesWithoutChangingActivation(t *test
 			}
 			want := []string{"latest", "advisory"}
 			if newer {
-				want = []string{"latest", "lock", "stage", "config", "activate", "authorize", "advisory"}
+				want = []string{"latest", "lock", "stage", "config", "activate", "advisory"}
 			}
 			if !slices.Equal(events, want) || newer && !lock.closed {
 				t.Fatalf("update changed activation order or omitted advice: %v", events)
@@ -220,36 +200,6 @@ func TestCommandHintsAndLockFailuresRemainSafeAndClassified(t *testing.T) {
 	err := runUpdateCommand(&output, updateCommandDeps{latest: func() (string, error) { return "", want }})
 	if !errors.Is(err, want) || !strings.Contains(err.Error(), "Check your internet connection") {
 		t.Fatalf("update connectivity failure is not actionable: %v", err)
-	}
-}
-
-func TestInstalledAuthorizationPrintsNoticeAndDiscardsChildOutput(t *testing.T) {
-	t.Setenv("PIPKIN_HOME", t.TempDir())
-	var notice bytes.Buffer
-	if err := writeOutputLine(&notice, "", authorizePromptNotice); err != nil {
-		t.Fatal(err)
-	}
-	for _, failed := range []bool{false, true} {
-		var live, warnings bytes.Buffer
-		authorizeInstalledHelperWithNoticeFor("darwin", func() bool { return true }, func(cmd *exec.Cmd) error {
-			if cmd.Path != installedBinary() || !slices.Equal(cmd.Args, []string{installedBinary(), "authorize"}) ||
-				!slices.Contains(cmd.Env, "PIPKIN_AUTHORIZE_NESTED=1") {
-				t.Fatalf("authorization did not use the nested installed replacement: path=%q args=%q", cmd.Path, cmd.Args)
-			}
-			if cmd.Stdin != os.Stdin || cmd.Stdout != io.Discard || cmd.Stderr != io.Discard {
-				t.Fatal("child output was not discarded while retaining foreground input")
-			}
-			if live.String() != notice.String() {
-				t.Fatal("permission notice was not shown before authorization")
-			}
-			if failed {
-				return errors.New("synthetic failure")
-			}
-			return nil
-		}, &live, &warnings)
-		if live.String() != notice.String() || strings.Contains(warnings.String(), "authorize") != failed {
-			t.Fatal("authorization duplicated its notice or lost recovery")
-		}
 	}
 }
 

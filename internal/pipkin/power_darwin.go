@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unsafe"
 
 	"github.com/ebitengine/purego"
 	"github.com/ebitengine/purego/objc"
@@ -326,4 +327,18 @@ func (m *darwinPowerMonitor) systemPowerChanged(message uint32, argument uintptr
 		m.reconcileDisplays()
 		postPowerEvent(m.ctx, m.events, powerSystemSleep, false)
 	}
+}
+
+func darwinConstant(library uintptr, name string) (uintptr, error) {
+	address, err := purego.Dlsym(library, name)
+	if err != nil {
+		return 0, err
+	}
+	// Framework-owned memory: preserve the foreign pointer without arithmetic.
+	pointer := *(*unsafe.Pointer)(unsafe.Pointer(&address))
+	value := *(*uintptr)(pointer)
+	if value == 0 {
+		return 0, fmt.Errorf("empty native constant %s", name)
+	}
+	return value, nil
 }

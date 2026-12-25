@@ -22,3 +22,7 @@ func terminate(pid int) error {
 	}
 	return process.Kill()
 }
+
+func hideProviderWindow(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
+}

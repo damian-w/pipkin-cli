@@ -1,10 +1,8 @@
 package pipkin
 
 import (
-	"bytes"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -12,100 +10,50 @@ import (
 	"testing"
 )
 
-func TestUpdateActivationAuthorizesInstalledReplacementBeforeStart(t *testing.T) {
-	for _, denied := range []bool{false, true} {
-		name := "authorized"
-		if denied {
-			name = "authorization canceled"
+func TestUpdateActivationChecksInstalledReplacementBeforeStart(t *testing.T) {
+	t.Setenv("PIPKIN_HOME", t.TempDir())
+	source := filepath.Join(t.TempDir(), executableName("pipkin"))
+	target := filepath.Dir(installedBinary())
+	for _, artifact := range binaryManifest(runtime.GOOS, runtime.GOARCH) {
+		writeTestBinary(t, filepath.Join(filepath.Dir(source), artifact.name), "new "+artifact.name)
+		writeTestBinary(t, filepath.Join(target, artifact.name), "old "+artifact.name)
+	}
+	staged, err := stageLocalBinaries(source, target, runtime.GOOS, runtime.GOARCH)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer staged.close()
+
+	var events []string
+	mainName := executableName("pipkin")
+	actions := installationActions{
+		running:  func() (int, error) { return 42, nil },
+		snapshot: noAutostartSnapshot,
+		stop:     func() error { events = append(events, "stop"); return nil },
+		register: func() error {
+			events = append(events, "register")
+			return nil
+		},
+		configure: func() error { events = append(events, "configure"); return nil },
+		start: func() error {
+			events = append(events, "start")
+			checkTestBinary(t, installedBinary(), "new "+mainName)
+			return nil
+		},
+	}
+	if err := activateBinaries(staged, actions); err != nil {
+		t.Fatalf("activation = %v", err)
+	}
+	if !slices.Equal(events, []string{"stop", "register", "configure", "start"}) {
+		t.Fatalf("activation order = %v", events)
+	}
+	for _, artifact := range staged.artifacts {
+		checkTestBinary(t, filepath.Join(target, artifact.name), "new "+artifact.name)
+		if _, err := os.Stat(filepath.Join(target, artifact.name) + ".old"); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("successful activation retained an unused backup: %v", err)
 		}
-		t.Run(name, func(t *testing.T) {
-			t.Setenv("PIPKIN_HOME", t.TempDir())
-			source := filepath.Join(t.TempDir(), executableName("pipkin"))
-			target := filepath.Dir(installedBinary())
-			for _, artifact := range binaryManifest(runtime.GOOS, runtime.GOARCH) {
-				writeTestBinary(t, filepath.Join(filepath.Dir(source), artifact.name), "new "+artifact.name)
-				writeTestBinary(t, filepath.Join(target, artifact.name), "old "+artifact.name)
-			}
-			staged, err := stageLocalBinaries(source, target, runtime.GOOS, runtime.GOARCH)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer staged.close()
-			var output bytes.Buffer
-			var events []string
-			mainName := executableName("pipkin")
-			actions := installationActions{
-				running:  func() (int, error) { return 42, nil },
-				snapshot: noAutostartSnapshot,
-				stop:     func() error { events = append(events, "stop"); return nil },
-				register: func() error {
-					events = append(events, "register")
-					return nil
-				},
-				authorize: func() {
-					authorizeInstalledHelperWithNoticeFor("darwin", func() bool { return true }, func(command *exec.Cmd) error {
-						events = append(events, "authorize")
-						checkTestBinary(t, command.Path, "new "+mainName)
-						checkTestBinary(t, command.Path+".old", "old "+mainName)
-						if denied {
-							return errors.New("Keychain authorization canceled")
-						}
-						return nil
-					}, &output, &output)
-				},
-				configure: func() error { events = append(events, "configure"); return nil },
-				start: func() error {
-					events = append(events, "start")
-					checkTestBinary(t, installedBinary(), "new "+mainName)
-					return nil
-				},
-			}
-			if err := activateBinaries(staged, actions); err != nil {
-				t.Fatalf("activation = %v", err)
-			}
-			if !slices.Equal(events, []string{"stop", "register", "authorize", "configure", "start"}) {
-				t.Fatalf("activation order = %v", events)
-			}
-			if denied {
-				if !strings.Contains(output.String(), "authorize") {
-					t.Fatalf("authorization cancellation omitted actionable recovery: %q", output.String())
-				}
-			} else if strings.Contains(output.String(), "sign-in yet") {
-				t.Fatalf("successful authorization reported a warning: %q", output.String())
-			}
-			for _, artifact := range staged.artifacts {
-				checkTestBinary(t, filepath.Join(target, artifact.name), "new "+artifact.name)
-				if _, err := os.Stat(filepath.Join(target, artifact.name) + ".old"); !errors.Is(err, os.ErrNotExist) {
-					t.Fatalf("successful activation retained an unused backup: %v", err)
-				}
-			}
-		})
 	}
 }
-
-func TestInstalledAuthorizationSkipsOtherPlatformsAndAbsentClaude(t *testing.T) {
-	for _, goos := range []string{"linux", "windows", "darwin"} {
-		t.Run(goos, func(t *testing.T) {
-			var output bytes.Buffer
-			lookups, commands := 0, 0
-			authorizeInstalledHelperWithNoticeFor(goos, func() bool {
-				lookups++
-				return false
-			}, func(*exec.Cmd) error {
-				commands++
-				return errors.New("must not execute")
-			}, &output, &output)
-			wantedLookups := 0
-			if goos == "darwin" {
-				wantedLookups = 1
-			}
-			if lookups != wantedLookups || commands != 0 || output.Len() != 0 {
-				t.Fatalf("authorization on %s: lookups=%d commands=%d output=%q", goos, lookups, commands, output.String())
-			}
-		})
-	}
-}
-
 func TestRestartHelperOrdersStopBeforeStartAndPreservesErrors(t *testing.T) {
 	stopError, startError := errors.New("stop failed"), errors.New("start failed")
 	for _, test := range []struct {

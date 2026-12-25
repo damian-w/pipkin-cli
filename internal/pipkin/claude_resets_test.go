@@ -31,10 +31,12 @@ const claudeResetTestUsage = `{
 func claudeResetTestReading(t *testing.T) *Reading {
 	t.Helper()
 	now := time.Date(2026, 11, 18, 0, 0, 0, 0, time.UTC)
-	reading, err := parseClaudeUsage([]byte(claudeResetTestUsage), now)
+	reading, err := parseClaudeUsage([]byte(claudeResetTestUsage))
 	if err != nil {
 		t.Fatal(err)
 	}
+	reading.Account, reading.Observed = "claude", now.Unix()
+	reading.readGrants([]byte(claudeResetTestUsage), now, now)
 	return reading
 }
 
@@ -96,9 +98,11 @@ func TestClaudeResetGrantTypes(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			raw := `{"cedar_ember":{"eligible":true,"grants":[{"resets_left":1,` + c.metadata + `}]}}`
-			reading, err := parseClaudeUsage([]byte(raw), time.Unix(testNow, 0))
-			if err != nil || reading.Banked == nil || *reading.Banked != 1 || len(reading.ResetGrants) != 1 {
-				t.Fatalf("type metadata changed the legacy balance: %+v, %v", reading, err)
+			var reading Reading
+			now := time.Unix(testNow, 0)
+			reading.readGrants([]byte(raw), now, now)
+			if reading.Banked == nil || *reading.Banked != 1 || len(reading.ResetGrants) != 1 {
+				t.Fatalf("type metadata changed the legacy balance: %+v", reading)
 			}
 			if reading.ResetGrants[0].Type != c.want {
 				t.Fatalf("type = %q, want %q", reading.ResetGrants[0].Type, c.want)
@@ -120,6 +124,9 @@ func TestClaudeResetGrantBalanceBoundaries(t *testing.T) {
 		{"missing inventory", `{"eligible":true}`, nil, 0, true},
 		{"null inventory", `{"eligible":true,"grants":null}`, nil, 0, true},
 		{"empty inventory", `{"eligible":true,"grants":[]}`, new(int64(0)), 0, true},
+		{"not yet active", `{"eligible":true,"grants":[{"resets_left":2,"starts_at":"2026-12-01T00:00:00Z"}]}`, new(int64(0)), 0, true},
+		{"paused", `{"eligible":true,"grants":[{"resets_left":2,"paused":true}]}`, new(int64(0)), 0, true},
+		{"still banked", `{"eligible":true,"grants":[{"resets_left":2,"usable_now":false}]}`, new(int64(2)), 1, true},
 		{"zero balance", `{"eligible":true,"grants":[{"resets_left":0}]}`, new(int64(0)), 0, true},
 		{"missing count", `{"eligible":true,"grants":[{}]}`, nil, 0, true},
 		{"negative count", `{"eligible":true,"grants":[{"resets_left":-1}]}`, nil, 0, true},
@@ -133,9 +140,11 @@ func TestClaudeResetGrantBalanceBoundaries(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			raw := `{"five_hour":{"utilization":4},"cedar_ember":` + c.raw + `}`
-			reading, err := parseClaudeUsage([]byte(raw), time.Date(2026, 11, 18, 0, 0, 0, 0, time.UTC))
-			if err != nil || reading.ReportsBanked != c.reports || !reflect.DeepEqual(reading.Banked, c.banked) || len(reading.ResetGrants) != c.details {
-				t.Fatalf("inventory = %+v, error = %v", reading, err)
+			var reading Reading
+			now := time.Date(2026, 11, 18, 0, 0, 0, 0, time.UTC)
+			reading.readGrants([]byte(raw), now, now)
+			if reading.ReportsBanked != c.reports || !reflect.DeepEqual(reading.Banked, c.banked) || len(reading.ResetGrants) != c.details {
+				t.Fatalf("inventory = %+v", reading)
 			}
 			for _, grant := range reading.ResetGrants {
 				if grant.Remaining <= 0 || grant.Remaining > maxBanked {
@@ -261,12 +270,7 @@ func TestClaudeResetGrantsSurviveUsageAndCachedStatus(t *testing.T) {
 
 func TestClaudeResetGrantsPreserveLegacyUSBPackets(t *testing.T) {
 	reading := claudeResetTestReading(t)
-	legacy, err := parseClaudeUsage([]byte(`{"five_hour":{"utilization":4,"resets_at":null},"cedar_ember":{"eligible":true,"grants":[{"resets_left":8}]}}`), time.Unix(reading.Observed, 0))
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The pre-feature inventory has no grant details on the shared Reading.
-	legacy.ResetGrants = nil
+	legacy := &Reading{Account: reading.Account, Observed: reading.Observed, BankedObserved: reading.BankedObserved, Session: reading.Session, ReportsBanked: true, Banked: new(int64(8))}
 	var packets [2]string
 	for index, sample := range []*Reading{legacy, reading} {
 		h, lines := testHelper()
