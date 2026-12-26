@@ -37,9 +37,11 @@ func findProvider(name string, dirs []string) (exe, childPath string) {
 			continue
 		}
 		// Launchers may use PATH to find their own runtime.
-		resolved, err := filepath.EvalSymlinks(dir)
-		if err != nil || !safeParents(resolved) {
-			continue
+		if runtime.GOOS != "windows" {
+			resolved, err := filepath.EvalSymlinks(dir)
+			if err != nil || !safeParents(resolved) {
+				continue
+			}
 		}
 		safe = append(safe, dir)
 		if exe != "" {
@@ -51,7 +53,7 @@ func findProvider(name string, dirs []string) (exe, childPath string) {
 			continue
 		}
 		// Follow versioned installers once and execute the checked target.
-		target, err := filepath.EvalSymlinks(file)
+		target, err := resolveProviderExecutable(file)
 		if err != nil || !validDir(filepath.Dir(target)) || !safeParents(target) {
 			continue
 		}
