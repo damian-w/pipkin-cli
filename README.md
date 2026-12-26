@@ -29,8 +29,9 @@ a Pipkin account, API keys or another subscription.
 
 Install just the CLI for each service you use. Check that its account and
 workspace match the desktop app. On Windows, Pipkin needs native `.exe`
-launchers for the provider CLIs. We've tested the new integrations with a
-physical display on macOS. Windows and Linux hardware testing is still pending.
+launchers for the provider CLIs. We've tested usage, task indicators and USB
+reconnection on physical displays with macOS and Windows 11. Linux hardware
+testing is still pending.
 
 ## Install
 
@@ -81,7 +82,12 @@ Codex plans have only a weekly limit. Blue dots show active tasks and amber
 dots show tasks waiting for you. The reset badge shows available resets.
 Claude's count is a last-known balance. To refresh it on a personal plan,
 open **Settings → Usage** in Claude Desktop and allow time for Pipkin's next
-check.
+check. Some Windows installations keep this balance in a cache Pipkin can't
+read. The session and weekly bars still work without the badge.
+
+If **Stale Reading** appears intermittently on Windows, check that the PC's
+clock is correct. In **Settings → Time & language → Date & time**, choose
+**Sync now** and allow a few minutes for the next reading.
 
 The display goes to sleep with your computer and wakes up with it. On Mac and
 Windows, it also switches off when your screens do. If you unplug it, it
