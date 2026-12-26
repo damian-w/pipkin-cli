@@ -27,22 +27,26 @@ func desktopGrants(r *Reading, org string, now time.Time) {
 	}
 	// Standard desktop layouts only. Cache can be a link to Cache.noindex.
 	key := "1/0/https://claude.ai/api/organizations/" + org + "/usage?cedar_ember=1&skip_spend=1"
+	body, at := desktopCacheBody(root, key)
+	if validEpoch(float64(at.Unix())) == 0 || at.After(now) {
+		return
+	}
+	r.readGrants(body, at, now)
+}
+
+func simpleCacheBody(root, key string) ([]byte, time.Time) {
 	// Chromium's filename algorithm. Always verify the full key before decoding.
 	sum := sha1.Sum([]byte(key))
 	path := filepath.Join(root, "Claude", "Cache", "Cache_Data", fmt.Sprintf("%016x_0", binary.LittleEndian.Uint64(sum[:8])))
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() || info.Size() > 512<<10 {
-		return
+		return nil, time.Time{}
 	}
 	data, err := readFileBounded(path, info.Size())
 	if err != nil || int64(len(data)) != info.Size() {
-		return
+		return nil, time.Time{}
 	}
-	body, at := cacheBody(data, key)
-	if validEpoch(float64(at.Unix())) == 0 || at.After(now) {
-		return
-	}
-	r.readGrants(body, at, now)
+	return cacheBody(data, key)
 }
 
 // Chromium Simple Cache revision 5, stream 1 body followed by stream 0 headers.
@@ -84,6 +88,11 @@ func cacheBody(data []byte, key string) ([]byte, time.Time) {
 	if !good(headers, trailer) || !good(compressed, bodyEnd) {
 		return nil, zero
 	}
+	return decodeCachedResponse(headers, compressed)
+}
+
+func decodeCachedResponse(headers, compressed []byte) ([]byte, time.Time) {
+	var zero time.Time
 	_, v, found := bytes.Cut(headers, []byte("\x00date:"))
 	if !found {
 		return nil, zero

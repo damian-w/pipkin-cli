@@ -52,7 +52,11 @@ A sign-out or confirmed identity change clears the previous balance.
 - **Claude banked resets** come from one matching Claude Desktop usage
   cache entry on personal Pro and Max plans. Pipkin verifies its key and
   response date, and filters expired, spent, paused and future grants.
-  Opening **Settings → Usage** in Desktop refreshed this cache in Mac tests.
+  On Windows, the packaged desktop app uses Chromium's blockfile cache in
+  `%LOCALAPPDATA%\Claude-Data\claude_pzs8sxrjxfjjc`. Pipkin reads the index
+  bucket for the signed-in organization and verifies the complete usage key
+  before reading its response. It ignores incomplete or changing records.
+  Open **Settings → Usage** in Claude Desktop to refresh the cache.
   Automatic refresh with Settings closed is unconfirmed. A reset used
   elsewhere may still appear. `pipkin usage` shows the balance's own age.
   The display receives the last-known total with unknown age. This keeps
