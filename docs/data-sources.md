@@ -56,14 +56,25 @@ A sign-out or confirmed identity change clears the previous balance.
   `%LOCALAPPDATA%\Claude-Data\claude_pzs8sxrjxfjjc`. Pipkin checks the index
   bucket for the signed-in organization and verifies the complete usage key
   before reading its response. It ignores incomplete or changing records.
-  Claude Desktop can also use a SQLite cache that it locks while running.
-  Pipkin can't read that format, so the reset balance stays unknown.
-  Open **Settings → Usage** in Claude Desktop to refresh the cache.
-  Automatic refresh with Settings closed is unconfirmed. A reset used
-  elsewhere may still appear. `pipkin usage` shows the balance's own age.
-  The display receives the last-known total with unknown age. This keeps
-  an old reset inventory from triggering a warning for fresh usage.
-  A missing or unreadable entry leaves the balance unknown.
+  Some Windows builds use a three-file SQLite cache (`SQLCacheWal3`) that
+  Desktop locks while running. Pipkin reads the matching entry through
+  Windows' built-in SQLite library after a clean exit. It verifies both the
+  key and checksums and skips files with pending journal changes.
+
+  To refresh a Windows balance, open **Settings → Usage**, quit Desktop
+  from the system tray when safe, then run `pipkin usage` before reopening
+  it. The helper also checks on its usual schedule. On Windows both commands
+  share a private `cache/claude-resets.json` in Pipkin's folder. It holds
+  one account's opaque identifier, plan, grant details, total and original
+  observation time. On a lock, Pipkin can reuse a matching balance after
+  dropping expired grants. It clears the previous balance on confirmed
+  sign-out, account change or plan change. Without a verified balance
+  the count remains unknown.
+
+  A reset used elsewhere can still appear until Desktop refreshes its
+  cache and Pipkin reads it again. `pipkin usage` shows the balance's own
+  age. The display receives the last-known total with unknown age so an old
+  inventory cannot trigger a warning for fresh usage.
 
 The helper checks again roughly four minutes after a success. Optional
 signals can bring that forward to once per minute per provider during work.

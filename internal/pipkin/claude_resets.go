@@ -19,6 +19,7 @@ import (
 func desktopGrants(r *Reading, org string, now time.Time) {
 	// A shared organization may have multiple seats with different limits.
 	if r.Plan != "pro" && r.Plan != "max" {
+		syncResetCache(nil, false, now)
 		return
 	}
 	root, err := os.UserConfigDir()
@@ -27,11 +28,11 @@ func desktopGrants(r *Reading, org string, now time.Time) {
 	}
 	// Standard desktop layouts only. Cache can be a link to Cache.noindex.
 	key := "1/0/https://claude.ai/api/organizations/" + org + "/usage?cedar_ember=1&skip_spend=1"
-	body, at := desktopCacheBody(root, key)
-	if validEpoch(float64(at.Unix())) == 0 || at.After(now) {
-		return
+	body, at, locked := desktopCacheBody(root, key)
+	if validEpoch(float64(at.Unix())) != 0 && !at.After(now) {
+		r.readGrants(body, at, now)
 	}
-	r.readGrants(body, at, now)
+	syncResetCache(r, locked, now)
 }
 
 func simpleCacheBody(root, key string) ([]byte, time.Time) {

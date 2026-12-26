@@ -82,8 +82,11 @@ Codex plans have only a weekly limit. Blue dots show active tasks and amber
 dots show tasks waiting for you. The reset badge shows available resets.
 Claude's count is a last-known balance. To refresh it on a personal plan,
 open **Settings → Usage** in Claude Desktop and allow time for Pipkin's next
-check. Some Windows installations keep this balance in a cache Pipkin can't
-read. The session and weekly bars still work without the badge.
+check. On Windows, Claude Desktop can lock the reset balance while it runs.
+If the badge is missing or out of date, open **Settings → Usage**, then quit
+Claude Desktop from the system tray when your work is finished. Run
+`pipkin usage` before reopening Desktop. The display picks up the saved
+balance on its next check. Session and weekly bars work independently.
 
 If **Stale Reading** appears intermittently on Windows, check that the PC's
 clock is correct. In **Settings → Time & language → Date & time**, choose

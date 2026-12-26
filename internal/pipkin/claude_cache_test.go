@@ -56,7 +56,7 @@ func TestDesktopCache(t *testing.T) {
         {"resets_left":1,"gives_back_weekly":true,"ends_at":"2026-01-01T01:00:00Z"},
         {"resets_left":1,"gives_back_weekly":true,"ends_at":"2026-01-01T01:00:00Z"}]}}`)
 	tmp := t.TempDir()
-	for _, k := range []string{"HOME", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME"} {
+	for _, k := range []string{"HOME", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "PIPKIN_HOME"} {
 		t.Setenv(k, tmp)
 	}
 	root, err := os.UserConfigDir()

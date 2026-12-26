@@ -11,15 +11,20 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func desktopCacheBody(root, key string) ([]byte, time.Time) {
+func desktopCacheBody(root, key string) ([]byte, time.Time, bool) {
 	body, at := simpleCacheBody(root, key)
 	if local := os.Getenv("LOCALAPPDATA"); filepath.IsAbs(local) {
 		dir := filepath.Join(local, "Claude-Data", "claude_pzs8sxrjxfjjc", "Cache", "Cache_Data")
 		if data, date := blockCacheBody(dir, key); date.After(at) {
-			return data, date
+			return data, date, false
 		}
+		data, date, locked := sqlCacheBody(dir, key)
+		if date.After(at) {
+			return data, date, false
+		}
+		return body, at, locked
 	}
-	return body, at
+	return body, at, false
 }
 
 // Chromium blockfile v3 (net/disk_cache/blockfile/disk_format.h). Look up

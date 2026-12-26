@@ -40,6 +40,9 @@ func collectProvider(parent context.Context, provider, salt string) providerResu
 	var err error
 	if provider == "claude" {
 		reading, err = fetchClaudeUsage(ctx, salt)
+		if errors.Is(err, errSignedOut) {
+			syncResetCache(nil, false, time.Now())
+		}
 	} else {
 		reading, err = fetchCodexUsage(ctx, salt)
 	}

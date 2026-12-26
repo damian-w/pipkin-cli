@@ -11,7 +11,7 @@ The schema is defined by [`Status`](../internal/pipkin/helper.go),
 
 | Command | Result |
 | --- | --- |
-| `pipkin usage --json` | Collects both providers independently. Initializes local configuration if needed; does not update the helper's cache, retry schedule or display. |
+| `pipkin usage --json` | Collects both providers independently. Initializes local configuration if needed; leaves the helper snapshot, retry schedule and display alone. On Windows a verified Claude reset balance can update the local reset cache. |
 | `pipkin status --json` | Reads the saved snapshot and replaces `pid` with the current helper PID or zero. Does not contact providers or probe USB. |
 | `pipkin tasks --json` | Checks Claude Code and local Codex hook events within five seconds. Leaves the helper snapshot unchanged. |
 | `pipkin usage` | Human-readable fresh usage and provider errors. |
