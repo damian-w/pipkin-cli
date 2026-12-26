@@ -14,6 +14,25 @@ import (
 
 const testNow = 1800000000
 
+// Even tests with fake serial ports can log simulated failures. Keep the
+// default log and state paths away from an installed helper.
+func TestMain(m *testing.M) {
+	// Subprocess fixtures inherit the parent test's temporary home.
+	if os.Getenv("PIPKIN_CONFIG_TEST_PROCESS") == "1" || os.Getenv("PIPKIN_FLASH_CONSOLE_FIXTURE") != "" {
+		m.Run()
+		return
+	}
+	root, err := os.MkdirTemp("", "pipkin-test-*")
+	if err != nil {
+		panic(err)
+	}
+	defer os.RemoveAll(root)
+	if err := os.Setenv("PIPKIN_HOME", filepath.Join(root, "app")); err != nil {
+		panic(err)
+	}
+	m.Run()
+}
+
 func isolate(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
